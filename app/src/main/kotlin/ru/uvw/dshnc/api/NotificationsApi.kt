@@ -47,7 +47,7 @@ class NotificationsApi (private val context: Context) {
         val buttons = args.optJSONArray("buttons") ?: JSONArray()
 
         val builder = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(ru.uvw.dshnc.R.drawable.ic_stat_node)
+            .setSmallIcon(ru.uvw.dshnc.R.drawable.ic_stat_arrow)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

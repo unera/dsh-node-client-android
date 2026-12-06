@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Кадр 0: узел поднимает соединение. Кадры отличаются сдвигом стрелки на пиксель,
+     поэтому в строке состояния она «дышит» вверх-вниз. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#ffffff"
+        android:pathData="M12,2.0 L17.6,8.2 H14.4 V14.2 H9.6 V8.2 H6.4 Z" />
+    <path android:fillColor="#ffffff"
+        android:pathData="M5.6,18.2 H18.4 V20.6 H5.6 Z" />
+</vector>

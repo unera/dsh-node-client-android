@@ -56,7 +56,7 @@ object Shade {
             val notification = Notification.Builder(context, CHANNEL)
                 .setContentTitle(title)
                 .setContentText(context.getString(R.string.notif_off))
-                .setSmallIcon(ru.uvw.dshnc.R.drawable.ic_stat_node)
+                .setSmallIcon(ru.uvw.dshnc.R.drawable.ic_stat_arrow)
                 // not ongoing: "off" is a state, not a held connection, and it may be swiped away
                 .setOngoing(false)
                 .setAutoCancel(false)
