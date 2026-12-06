@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Кот — айдентика узла: он же в шторке, он же в строке состояния.
+     Рисунок держится внутри безопасной зоны адаптивной иконки (центральные 66 из 108). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path
+        android:strokeColor="#8ab4f8" android:strokeWidth="5"
+        android:strokeLineJoin="round" android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M31,40 L29,20 L47,31" />
+    <path
+        android:strokeColor="#8ab4f8" android:strokeWidth="5"
+        android:strokeLineJoin="round" android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M77,40 L79,20 L61,31" />
+    <path
+        android:strokeColor="#8ab4f8" android:strokeWidth="5"
+        android:fillColor="#00000000"
+        android:pathData="M44,32 H64 A14,14 0 0 1 78,46 V68 A14,14 0 0 1 64,82 H44 A14,14 0 0 1 30,68 V46 A14,14 0 0 1 44,32 Z" />
+    <path android:fillColor="#8ab4f8" android:pathData="M45,55 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+    <path android:fillColor="#8ab4f8" android:pathData="M63,55 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+    <path
+        android:strokeColor="#8ab4f8" android:strokeWidth="4"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M50,66 Q54,70 58,66" />
+</vector>

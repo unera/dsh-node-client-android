@@ -11,8 +11,8 @@ android {
         applicationId = "ru.uvw.dshnc"
         minSdk = 33
         targetSdk = 34
-        versionCode = 185
-        versionName = "0.10.89"
+        versionCode = 186
+        versionName = "0.10.90"
     }
 
     signingConfigs {

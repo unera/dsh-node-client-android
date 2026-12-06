@@ -190,7 +190,7 @@ object DialogHub {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val openIntent = PendingIntent.getActivity(context, notificationId(pending.seq), intent(context, pending.seq), flags)
         val builder = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(ru.uvw.dshnc.R.drawable.ic_stat_node)
             .setContentTitle(pending.request.title.ifBlank { context.getString(R.string.dialog_default_title) })
             .setContentText(pending.request.content)
             // the shade has no background to paint: the style tints the icon and the title,

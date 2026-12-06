@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Фон иконки: тот же угольный, что у тёмной темы приложения. -->
+    <color name="ic_launcher_background">#111111</color>
+</resources>

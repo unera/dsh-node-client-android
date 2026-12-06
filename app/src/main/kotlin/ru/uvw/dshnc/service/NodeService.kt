@@ -929,7 +929,7 @@ class NodeService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setContentTitle(name)
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setSmallIcon(ru.uvw.dshnc.R.drawable.ic_stat_node)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
