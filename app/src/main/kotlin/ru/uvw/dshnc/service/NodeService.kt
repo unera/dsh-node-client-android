@@ -930,11 +930,6 @@ class NodeService : Service() {
             .setContentTitle(name)
             .setContentText(text)
             .setSmallIcon(ru.uvw.dshnc.R.drawable.ic_stat_arrow)
-            .setLargeIcon(
-                android.graphics.drawable.Icon.createWithResource(
-                    this, ru.uvw.dshnc.R.drawable.ic_shade_arrow,
-                ),
-            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
