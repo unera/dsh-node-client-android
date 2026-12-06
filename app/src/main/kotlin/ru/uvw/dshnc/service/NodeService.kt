@@ -926,10 +926,19 @@ class NodeService : Service() {
             android.content.Intent(this, StopReceiver::class.java),
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
         )
+        // The shade draws the app icon on the left, and only a custom content view can show
+        // something else there — here the same arrow the status bar carries.
+        val custom = android.widget.RemoteViews(packageName, ru.uvw.dshnc.R.layout.notif_node).apply {
+            setTextViewText(ru.uvw.dshnc.R.id.notif_title, name)
+            setTextViewText(ru.uvw.dshnc.R.id.notif_text, text)
+            setOnClickPendingIntent(ru.uvw.dshnc.R.id.notif_root, open)
+        }
         return Notification.Builder(this, CHANNEL)
             .setContentTitle(name)
             .setContentText(text)
             .setSmallIcon(ru.uvw.dshnc.R.drawable.ic_stat_arrow)
+            .setCustomContentView(custom)
+            .setCustomBigContentView(custom)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
