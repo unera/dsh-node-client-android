@@ -322,8 +322,6 @@ class TokenStore(private val context: Context) {
         /** How many journal lines the node keeps: enough for a session, small enough to read. */
         const val RING = 1000
 
-        /** When the shared-storage copy outgrows this, it starts over: it is a witness, not an archive. */
-        private const val SHARED_LOG_LIMIT = 512 * 1024
     }
 
     fun addEvent (kind: String, detail: String = "") {
@@ -332,15 +330,8 @@ class TokenStore(private val context: Context) {
         // a ring, not a growing list: the newest thousand lines answer "what just happened",
         // and an old question does not deserve to make the app heavier forever
         events = (events + line).takeLast(RING)
-        // a copy on the shared storage: the events screen needs the person, this file needs
-        // nobody. Without it a missing dialog is diagnosed by correspondence, which is slow
-        runCatching {
-            val log = File("/storage/emulated/0/DSH/events.log")
-            log.parentFile?.mkdirs()
-            // the same rule as node.log: a phone is not a log server, the old half goes
-            if (log.length() > SHARED_LOG_LIMIT) log.writeText("")
-            log.appendText(line + "\n")
-        }
+        // No copy on the shared storage: the journal is a ring in memory and is read through
+        // `session.debug_info {lines}`, so no file has to appear on the person's SD card.
     }
 
     /**
