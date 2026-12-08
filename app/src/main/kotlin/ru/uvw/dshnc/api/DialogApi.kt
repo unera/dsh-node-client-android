@@ -3,8 +3,12 @@ package ru.uvw.dshnc.api
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.uvw.dshnc.R
 import ru.uvw.dshnc.logic.AskCheck
 import ru.uvw.dshnc.logic.AskLogic
+import ru.uvw.dshnc.logic.AskButton
+import ru.uvw.dshnc.logic.AskRequest
+import ru.uvw.dshnc.logic.DialogStyle
 import ru.uvw.dshnc.logic.RawButton
 
 /**
@@ -86,6 +90,90 @@ class DialogApi (private val context: Context) {
      * Runs on its own thread: the command loop is free to take the next batch meanwhile, and
      * that is what makes `#INTERNAL.CANCEL` reachable while a person is thinking.
      */
+    /**
+     * `#INTERNAL.APPROVE`: the server asks this device, on behalf of another node, whether a
+     * command may run with wider access.
+     *
+     * Not `dialog.ask`: there are no buttons from the caller, because the answer is fixed —
+     * allow once, or deny. Everything else is the same path: the same registry, the same
+     * window and shade, the same `#INTERNAL.CANCEL`, and the answer travels back as an
+     * ordinary command result — exactly what the server reads (`{approved}`), with no model
+     * anywhere in between.
+     */
+    fun approve (args: JSONObject, seq: Long, commandSeconds: Double, submit: (JSONObject) -> Unit): JSONObject {
+        val text = args.optString("text").trim()
+        if (text.isEmpty()) return err("bad_args", "нужен текст вопроса о правах")
+        // whose permission is asked: `for.node` is the node the command belongs to. Equals
+        // ours (or absent, or unknown to us) — the question is about this phone; anything
+        // else is about another machine, and that one is shown all the same: the owner of
+        // that machine has nobody else to ask
+        val mine = ru.uvw.dshnc.store.TokenStore(context).nodeId
+        val target = args.optJSONObject("for")?.optInt("node", 0)?.takeIf { it > 0 }
+        val targetName = args.optJSONObject("for")?.optString("name")?.takeIf { it.isNotBlank() }
+        val remote = target != null && mine != null && target != mine
+        val title = if (remote) {
+            context.getString(R.string.approve_title_for, targetName ?: "#$target")
+        } else {
+            context.getString(R.string.approve_title)
+        }
+        val request = AskRequest(
+            title = title,
+            content = text,
+            buttons = listOf(
+                AskButton("allow", context.getString(R.string.approve_allow), "", DialogStyle.DANGER),
+                AskButton("deny", context.getString(R.string.approve_deny), "", DialogStyle.NORMAL),
+            ),
+            style = DialogStyle.DANGER,
+        )
+        val timeout = AskLogic.timeoutMs(argsMs = null, argsSeconds = null, commandSeconds = commandSeconds)
+        val open = DialogHub.begin(context, seq, request, args)
+        event("approve seq=$seq: диалог открыт (about=" + (if (remote) "other:$target" else "self") + ", timeout=${timeout / 1000}с)")
+        Thread({ waitApproval(open, timeout, submit) }, "dshnc-approve").start()
+        return JSONObject().put("status", PENDING)
+    }
+
+    /** The approval answer: one boolean the server reads, plus how long the person took. */
+    private fun waitApproval (open: AskPending, timeout: Long, submit: (JSONObject) -> Unit) {
+        val started = System.currentTimeMillis()
+        val chosen = runCatching { open.await(timeout) }.getOrNull()
+        // three different things must not look alike: the person pressed a button, the server
+        // took the question back, the time ran out. `cancel` from `resolveAction` cannot tell
+        // them apart, so the outcome is decided here
+        val outcome = when {
+            chosen != null -> AskLogic.resolveAction(open.request.buttons, chosen)
+            open.byServer -> "cancelled"
+            else -> "timeout"
+        }
+        runCatching { DialogHub.shutdown(context, open) }
+        val seconds = ((System.currentTimeMillis() - started) / 1000).toInt()
+        // the journal line a person can read on the events screen: which button, how long
+        event("approve seq=${open.seq}: исход $outcome (кнопка=$chosen, ${seconds}с)")
+        // `payload`, not `results`: the service wraps the outcome of a command itself, and a
+        // `results` here would be silently dropped (and used to crash the send outright)
+        val answer = JSONObject()
+            .put("status", "ok")
+            .put("payload", JSONObject()
+                .put("approved", outcome == "allow")
+                .put("outcome", outcome)
+                .put("seconds", seconds))
+        // a question the server took back has no command behind it any more: sending would
+        // only produce a "no such command" line in the journal and call it a failure
+        if (open.byServer) {
+            event("approve seq=${open.seq}: вопрос снят сервером, ответ не отправляется")
+            return
+        }
+        // a failed send must be visible: without it the server keeps waiting and the person
+        // is sure they answered
+        runCatching { submit(answer) }
+            .onSuccess { event("approve seq=${open.seq}: результат отправлен") }
+            .onFailure { event("approve seq=${open.seq}: отправка не удалась: ${it.message ?: it.javaClass.simpleName}") }
+    }
+
+    /** One line into the node journal: the events screen is where this is read. */
+    private fun event (text: String) {
+        runCatching { ru.uvw.dshnc.store.TokenStore(context).addEvent("approve", text) }
+    }
+
     private fun wait (open: AskPending, timeout: Long, submit: (JSONObject) -> Unit) {
         // whatever happens, the question is answered: an unanswered command would keep the
         // server waiting for nothing

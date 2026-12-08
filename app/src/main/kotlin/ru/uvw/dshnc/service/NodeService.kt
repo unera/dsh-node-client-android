@@ -159,24 +159,27 @@ class NodeService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification(getString(R.string.status_connecting)))
         }
+        val store = TokenStore(this)
+        val base = store.base
+        val token = store.token
+        // The service is already running and holds the channel — a repeated start means
+        // nothing, but only as long as the address is the same: the token is read anew by
+        // the loop on every round, while the address is fixed when it starts.
+        //
+        // A repeated start happens for a boring reason: after an app update the system, our
+        // own heartbeat and the sticky restart can all ask for the service within a second.
+        // `startForeground` above is mandatory (the system kills a started service that never
+        // goes foreground), but everything else here is work the running instance has already
+        // done — so a repeat only leaves a line in the service log: no alarm to re-arm, no
+        // event in the journal, no extra notification refresh.
+        if (loop?.isActive == true && base == runningBase) {
+            log("start-повтор: канал уже держится, channelOpen=$channelOpen")
+            return START_STICKY
+        }
         Heartbeat.schedule(this)
         // the node is starting: the "off" row with its "Включить" has done its job, no matter
         // who started the service — the shade button, the toggle in the app, or the alarm
         Shade.dismissOff(this)
-        val store = TokenStore(this)
-        val base = store.base
-        val token = store.token
-        // the service is already running and holds the channel — a repeated start means
-        // nothing, but only as long as the address is the same: the token is read anew by the
-        // loop on every round, while the address is fixed when it starts
-        if (loop?.isActive == true && base == runningBase) {
-            runCatching { store.addEvent("start-повтор", "канал уже держится") }
-            log("start-повтор: канал уже держится, channelOpen=$channelOpen")
-            // the label must not lie: the second launch does not open the channel, but
-            // the notification has to show the real state of the first one
-            refresh()
-            return START_STICKY
-        }
         // every service start is a trace: it shows that the process was killed
         store.starts = store.starts + 1
         // turned off by the person, or displaced by a newer instance of the same node: no
@@ -299,6 +302,9 @@ class NodeService : Service() {
                 // the answer names the current generation, and we asked with null: an
                 // adoption, not a change
                 adoptEpoch(serverEpoch(answer))
+                // our own id: the answer names it, and it is what tells a question about
+                // this phone from a question about another machine (`args.for`)
+                answer.optInt("node", 0).takeIf { it > 0 }?.let { TokenStore(this).nodeId = it }
                 log("announce ok за ${System.currentTimeMillis() - announceAt}мс, epoch=$epoch")
                 runCatching { TokenStore(this@NodeService).connected = true }
                 // the announce only proves the server answers over HTTP: the channel is
@@ -526,6 +532,15 @@ class NodeService : Service() {
     private fun resetGeneration(code: String) {
         runCatching { TokenStore(this).addEvent("поколение", code) }
         log("поколение сброшено: $code")
+        // the server has started another life and remembers nothing it issued to the old one:
+        // a question left on screen could only be answered into the void
+        runCatching {
+            val open = ru.uvw.dshnc.api.DialogHub.active()
+            if (open.isNotEmpty()) {
+                log("поколение сброшено: закрываю вопросов ${open.size}")
+                open.forEach { runCatching { ru.uvw.dshnc.api.DialogHub.dismiss(it.seq) } }
+            }
+        }
         epoch = null
         TokenStore(this).epoch = null
         runCatching { channelRef?.close() }
@@ -750,6 +765,13 @@ class NodeService : Service() {
             // The switches from the "Разрешения" screen come first: a method the person turned
             // off answers with a sentence naming the switch, not with silence and not with the
             // next dispatcher's guess about what was meant.
+            // Only the approval question is journalled: it is the one whose absence is
+            // diagnosed by asking "did it even arrive". `#INTERNAL.CANCEL` and
+            // `#INTERNAL.FLUSH` come often, and every entry costs a synchronous prefs commit
+            // plus a rewrite of the state file.
+            if (method == "#INTERNAL.APPROVE") {
+                runCatching { ru.uvw.dshnc.store.TokenStore(this).addEvent("control", "$method seq=$seq") }
+            }
             val refused = ru.uvw.dshnc.logic.Grants.needed(method)?.let { grant ->
                 if (ru.uvw.dshnc.logic.Grants.allows(method) { ru.uvw.dshnc.store.TokenStore(this).grant(it.key) }) null
                 else ru.uvw.dshnc.logic.Grants.refusal(grant)
@@ -758,6 +780,11 @@ class NodeService : Service() {
                 refused != null -> JSONObject().put("status", "error").put("code", "grant_denied").put("message", refused)
                 // the dialog answers for a cancel that has its number; anything else is the
                 // shell registry's business
+                // an approval question from the server: the person answers with a button, and
+                // the answer goes back as an ordinary result from the waiting thread
+                method == "#INTERNAL.APPROVE" -> dialog.approve(args, seq, commandSeconds) { answer ->
+                    submitResult(api, token, seq, answer)
+                }
                 method.startsWith("#") -> dialog.control(method, args) ?: voice.control(method, args)
                     ?: shell.control(method, args)
                 method in SESSION_METHODS -> session.handle(method, args, command.optString("session").ifBlank { null })

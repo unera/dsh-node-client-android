@@ -60,6 +60,18 @@ class TokenStore(private val context: Context) {
         set(value) = write("name", value)
 
     /**
+     * This node's own id on the server, as `announce` answers it.
+     *
+     * A question about rights carries `for.node` — the id of the node whose permission is
+     * asked. Comparing it with this one is how the phone tells "asked about me" from "asked
+     * about another machine": the second must be shown even when this node itself answers
+     * nothing. Absent means "do not know yet", and then every question is treated as ours.
+     */
+    var nodeId: Int?
+        get() = read("nodeId")?.toIntOrNull()
+        set(value) = write("nodeId", value?.toString())
+
+    /**
      * The aliases this node answers to, as the phone keeps them.
      *
      * A local copy: editing it changes nothing on the server, and the exchange is the two
@@ -306,9 +318,29 @@ class TokenStore(private val context: Context) {
         set(value) = write("events", value.takeLast(60).joinToString("|"))
 
     /** Record an event: its kind and a short detail. */
+    companion object {
+        /** How many journal lines the node keeps: enough for a session, small enough to read. */
+        const val RING = 1000
+
+        /** When the shared-storage copy outgrows this, it starts over: it is a witness, not an archive. */
+        private const val SHARED_LOG_LIMIT = 512 * 1024
+    }
+
     fun addEvent (kind: String, detail: String = "") {
         val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-        events = events + (if (detail.isBlank()) "$stamp $kind" else "$stamp $kind: $detail")
+        val line = if (detail.isBlank()) "$stamp $kind" else "$stamp $kind: $detail"
+        // a ring, not a growing list: the newest thousand lines answer "what just happened",
+        // and an old question does not deserve to make the app heavier forever
+        events = (events + line).takeLast(RING)
+        // a copy on the shared storage: the events screen needs the person, this file needs
+        // nobody. Without it a missing dialog is diagnosed by correspondence, which is slow
+        runCatching {
+            val log = File("/storage/emulated/0/DSH/events.log")
+            log.parentFile?.mkdirs()
+            // the same rule as node.log: a phone is not a log server, the old half goes
+            if (log.length() > SHARED_LOG_LIMIT) log.writeText("")
+            log.appendText(line + "\n")
+        }
     }
 
     /**

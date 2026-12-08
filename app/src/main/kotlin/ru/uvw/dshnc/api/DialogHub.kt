@@ -32,6 +32,9 @@ class AskPending (val seq: Long, val request: AskRequest, val context: JSONObjec
     private val latch = CountDownLatch(1)
     private val settled = AtomicBoolean(false)
     @Volatile private var chosen: Int? = null
+    /** True when the question was closed from the outside, not by a human's answer. */
+    @Volatile var byServer: Boolean = false
+        private set
 
     /** A button press, 0..2. False means the question is already answered. */
     fun press (index: Int): Boolean {
@@ -50,6 +53,9 @@ class AskPending (val seq: Long, val request: AskRequest, val context: JSONObjec
     fun dismiss (): Boolean {
         if (!settled.compareAndSet(false, true)) return false
         chosen = null
+        // the server took the question back (a new generation, an expired command): that is
+        // not "the person did not answer", and the server must be told the difference
+        byServer = true
         latch.countDown()
         return true
     }

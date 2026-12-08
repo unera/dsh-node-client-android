@@ -49,8 +49,13 @@ class SessionApi(private val context: Context) {
                     .put("returns", "object"))
                 .put(JSONObject()
                     .put("method", "debug_info")
-                .put("description", "Version, connection state, allowed roots and counters")
-                .put("args", JSONObject().put("type", "object").put("properties", JSONObject()))
+                .put("description", "Version, connection state, allowed roots, counters and the journal")
+                .put("args", JSONObject()
+                    .put("type", "object")
+                    .put("properties", JSONObject()
+                        .put("lines", JSONObject()
+                            .put("type", "number")
+                            .put("description", "How many journal lines to return (default 200, max 1000)"))))
                 .put("returns", "object")))
     }
 
@@ -80,6 +85,9 @@ class SessionApi(private val context: Context) {
         // and had no screen left to turn it on, so the method answered a refusal that pointed at
         // nothing. One switch, one place.
         val store = TokenStore(context)
+        // `lines` is a wish, not an order: the ring is the ceiling
+        val asked = args.optInt("lines", 0)
+        val lines = if (asked in 1..TokenStore.RING) asked else 200
         val heartbeat = store.heartbeat
         val payload = JSONObject()
             .put("version", BuildConfig.VERSION_NAME)
@@ -102,7 +110,8 @@ class SessionApi(private val context: Context) {
             .put("pingFactor", store.pingFactor)
             .put("allFiles", android.os.Environment.isExternalStorageManager())
             .put("starts", store.starts)
-            .put("events", org.json.JSONArray(store.events))
+            // the same depth as the disk log: one `lines` for the whole answer
+            .put("events", org.json.JSONArray(store.events.takeLast(lines)))
             .put("freezes", org.json.JSONArray(store.freezes.mapNotNull { entry ->
                 val parts = entry.split(":")
                 if (parts.size != 2) null
@@ -114,7 +123,9 @@ class SessionApi(private val context: Context) {
             .put("lastError", store.lastError ?: JSONObject.NULL)
             // the on-disk log, oldest first: the process may be gone, but the file is not.
             // This is the only place that answers "why did it disappear for two hours"
-            .put("nodeLog", org.json.JSONArray(ru.uvw.dshnc.store.NodeLog.read(context, 120)))
+            // the journal depth is the caller's choice: one question about "what just happened"
+            // wants the last twenty lines, a post-mortem wants the whole ring
+            .put("nodeLog", org.json.JSONArray(ru.uvw.dshnc.store.NodeLog.read(context, lines)))
         return JSONObject().put("status", "ok").put("payload", payload)
     }
 }

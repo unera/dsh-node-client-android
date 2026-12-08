@@ -131,7 +131,6 @@ class ShellApi (private val roots: List<String>) {
     fun control (method: String, args: JSONObject): JSONObject = when (method) {
         "#INTERNAL.CANCEL" -> cancel(args.optLong("seq", -1L))
         "#INTERNAL.FLUSH" -> flush()
-        "#INTERNAL.APPROVE" -> err("no_approver", "на телефоне нет диалога подтверждения: человек не может ответить")
         else -> err("unknown_method", "неизвестная служебная команда: $method")
     }
 
