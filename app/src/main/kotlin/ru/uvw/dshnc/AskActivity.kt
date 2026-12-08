@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -18,6 +19,7 @@ import androidx.appcompat.app.AppCompatActivity
 import ru.uvw.dshnc.api.AskPending
 import ru.uvw.dshnc.api.DialogHub
 import ru.uvw.dshnc.logic.DialogStyle
+import ru.uvw.dshnc.logic.ContentKind
 
 /**
  * The question a `dialog.ask` command shows.
@@ -86,13 +88,14 @@ class AskActivity : AppCompatActivity() {
     }
 
     /**
-     * Back, or a tap on the dimmed area: the window goes away and nothing else happens.
+     * Back, or a tap on the dimmed area: the question is answered with "nothing chosen".
      *
-     * The question stays open — its notification stays in the shade and, when there are
-     * several, its row stays in the list. Only the command's timeout or the server's
-     * `#INTERNAL.CANCEL` answers `cancel`.
+     * It used to leave the question hanging in the shade until the command timed out, which
+     * made "closed" and "never answered" the same thing for the caller. They are different
+     * facts, so closing is an answer now: `action: null`, `timeouted: false`.
      */
     private fun hide () {
+        open?.let { DialogHub.close(it.seq) }
         finish()
     }
 
@@ -135,7 +138,12 @@ class AskActivity : AppCompatActivity() {
             })
         }
         val body = TextView(this).apply {
-            this.text = request.content
+            // markdown is opt-in: whoever did not ask for it gets the text exactly as written
+            if (request.contentKind == ContentKind.MARKDOWN) {
+                io.noties.markwon.Markwon.create(this@AskActivity).setMarkdown(this, request.content)
+            } else {
+                text = request.content
+            }
             textSize = 16f
             setTextColor(Color.WHITE)
             setLineSpacing(dp(3).toFloat(), 1f)
@@ -163,6 +171,28 @@ class AskActivity : AppCompatActivity() {
         }
         scroll.post { fade.visibility = if (scroll.canScrollVertically(1)) View.VISIBLE else View.GONE }
 
+        // Контролы под текстом: диалог не знает, что значит ключ, он только собирает состояния
+        if (request.controls.isNotEmpty()) {
+            val controls = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(10), 0, 0)
+            }
+            request.controls.forEach { control ->
+                val box = CheckBox(this).apply {
+                    text = control.title
+                    textSize = 15f
+                    isAllCaps = false
+                    setTextColor(Color.WHITE)
+                    isChecked = open.states[control.key] ?: control.checked
+                    setOnCheckedChangeListener { _, checked -> open.states[control.key] = checked }
+                }
+                controls.addView(box, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ))
+            }
+            card.addView(controls)
+        }
         val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(14), 0, 0)

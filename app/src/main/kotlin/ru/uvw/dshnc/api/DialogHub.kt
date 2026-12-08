@@ -29,11 +29,31 @@ import ru.uvw.dshnc.logic.DialogStyle
  * window, a notification button, the server's cancel — and exactly one of those wins.
  */
 class AskPending (val seq: Long, val request: AskRequest, val context: JSONObject) {
+    /**
+     * The state of the controls under the text, by key.
+     *
+     * The dialog does not interpret them: it starts from what the caller asked for, the person
+     * flips what they want, and the whole map goes back as `opts`. A dismissal keeps the
+     * current states — they describe what was on screen when the question ended.
+     */
+    val states = java.util.concurrent.ConcurrentHashMap<String, Boolean>().apply {
+        request.controls.forEach { control -> put(control.key, control.checked) }
+    }
+
+    /** The controls, as the answer reports them. */
+    fun opts (): JSONObject = JSONObject().apply {
+        for ((key, value) in states) put(key, value)
+    }
+
     private val latch = CountDownLatch(1)
     private val settled = AtomicBoolean(false)
     @Volatile private var chosen: Int? = null
     /** True when the question was closed from the outside, not by a human's answer. */
     @Volatile var byServer: Boolean = false
+        private set
+
+    /** True when the person closed the window: no button pressed, and no waiting either. */
+    @Volatile var closedByHuman: Boolean = false
         private set
 
     /** A button press, 0..2. False means the question is already answered. */
@@ -56,6 +76,21 @@ class AskPending (val seq: Long, val request: AskRequest, val context: JSONObjec
         // the server took the question back (a new generation, an expired command): that is
         // not "the person did not answer", and the server must be told the difference
         byServer = true
+        latch.countDown()
+        return true
+    }
+
+    /**
+     * The person closed the window without pressing a button.
+     *
+     * That is an answer — "nothing chosen" — and it is not the same as the clock running out:
+     * the caller asked a question and got a decision instead of a silence. The notification
+     * goes away with it, because there is nothing left to answer.
+     */
+    fun close (): Boolean {
+        if (!settled.compareAndSet(false, true)) return false
+        chosen = null
+        closedByHuman = true
         latch.countDown()
         return true
     }
@@ -135,6 +170,9 @@ object DialogHub {
      * the only two ways a question answers `cancel`.
      */
     fun dismiss (seq: Long): Boolean = open[seq]?.dismiss() ?: false
+
+    /** The person closed the window: the question is answered with "nothing chosen". */
+    fun close (seq: Long): Boolean = open[seq]?.close() ?: false
 
     /**
      * Close the question and take both surfaces down.

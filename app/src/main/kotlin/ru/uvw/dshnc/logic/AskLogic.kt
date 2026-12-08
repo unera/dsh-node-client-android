@@ -30,12 +30,41 @@ data class RawButton (
     val style: String? = null,
 )
 
+/** How the content is written. An unknown name is cosmetics, not a reason to refuse. */
+enum class ContentKind (val wire: String) {
+    TEXT("text"),
+    MARKDOWN("markdown"),
+}
+
+/**
+ * A control under the text: a checkbox for now.
+ *
+ * The dialog does not know what any key means — it collects the states and hands them back
+ * under `opts`. That is what makes it a general question rather than a yes/no form.
+ */
+data class AskControl (
+    val type: String,
+    val key: String,
+    val title: String,
+    val checked: Boolean,
+)
+
+/** A control exactly as it arrived. */
+data class RawControl (
+    val type: String? = null,
+    val key: String? = null,
+    val title: String? = null,
+    val checked: Boolean? = null,
+)
+
 /** A checked request: what to show, and nothing that still needs deciding. */
 data class AskRequest (
     val title: String,
     val content: String,
     val buttons: List<AskButton>,
     val style: DialogStyle,
+    val contentKind: ContentKind = ContentKind.TEXT,
+    val controls: List<AskControl> = emptyList(),
 )
 
 /** The result of the check: either a request to show or a refusal with a machine code. */
@@ -74,6 +103,8 @@ object AskLogic {
         title: String?,
         buttons: List<RawButton>,
         style: String?,
+        contentType: String? = null,
+        controls: List<RawControl> = emptyList(),
     ): AskCheck {
         val kind = type?.trim()?.lowercase().orEmpty()
         if (kind.isNotEmpty() && kind != "text") {
@@ -95,7 +126,30 @@ object AskLogic {
             if (!seen.add(action)) return AskCheck.Refused("bad_args", "duplicate button action: $action")
             built.add(AskButton(action, label, raw.icon?.trim().orEmpty(), style(raw.style)))
         }
-        return AskCheck.Ready(AskRequest(title?.trim().orEmpty(), text, built, style(style)))
+        val builtControls = ArrayList<AskControl>(controls.size)
+        val keys = HashSet<String>()
+        for (raw in controls) {
+            // the only type this build can draw; an unknown one is refused, because silently
+            // dropping a control would hide a decision the caller wanted to offer
+            val controlType = raw.type?.trim()?.lowercase().orEmpty()
+            if (controlType != "checkbox") {
+                return AskCheck.Refused("bad_args", "unsupported control type: $controlType, only \"checkbox\" is available")
+            }
+            val key = raw.key?.trim().orEmpty()
+            if (key.isEmpty()) return AskCheck.Refused("bad_args", "every control needs a key")
+            if (!keys.add(key)) return AskCheck.Refused("bad_args", "duplicate control key: $key")
+            val label = raw.title?.trim().orEmpty()
+            if (label.isEmpty()) return AskCheck.Refused("bad_args", "every control needs a title (key: $key)")
+            builtControls.add(AskControl(controlType, key, label, raw.checked == true))
+        }
+        return AskCheck.Ready(AskRequest(
+            title?.trim().orEmpty(),
+            text,
+            built,
+            style(style),
+            contentKind(contentType),
+            builtControls,
+        ))
     }
 
     /**
@@ -105,8 +159,14 @@ object AskLogic {
      * an index that does not exist — is `cancel`. Out-of-range cannot normally happen, but
      * the answer must be a stated one either way.
      */
-    fun resolveAction (buttons: List<AskButton>, index: Int?): String =
-        if (index == null || index < 0 || index >= buttons.size) CANCEL_ACTION else buttons[index].action
+    fun resolveAction (buttons: List<AskButton>, index: Int?): String? =
+        if (index == null || index < 0 || index >= buttons.size) null else buttons[index].action
+
+    /** `markdown` is opt-in: everyone else keeps plain text and nothing changes for them. */
+    fun contentKind (value: String?): ContentKind = when (value?.trim()?.lowercase()) {
+        ContentKind.MARKDOWN.wire -> ContentKind.MARKDOWN
+        else -> ContentKind.TEXT
+    }
 
     /**
      * How long the question waits.

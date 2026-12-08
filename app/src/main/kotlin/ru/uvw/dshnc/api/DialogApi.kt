@@ -10,6 +10,7 @@ import ru.uvw.dshnc.logic.AskButton
 import ru.uvw.dshnc.logic.AskRequest
 import ru.uvw.dshnc.logic.DialogStyle
 import ru.uvw.dshnc.logic.RawButton
+import ru.uvw.dshnc.logic.RawControl
 
 /**
  * Asking the person a question.
@@ -30,7 +31,7 @@ class DialogApi (private val context: Context) {
         .put("version", NodeApi.VERSION)
         .put("methods", JSONArray().put(JSONObject()
             .put("method", "ask")
-            .put("description", "Ask the person a question with up to three buttons; returns the chosen action, or `cancel` when the command was cancelled or its timeout expired")
+            .put("description", "Ask the person a question with up to three buttons and optional checkboxes; returns {action, opts, timeouted, context} — action is null when no button was pressed")
             .put("args", JSONObject()
                 .put("type", "object")
                 .put("properties", JSONObject()
@@ -42,6 +43,12 @@ class DialogApi (private val context: Context) {
                     .put("buttons", JSONObject()
                         .put("type", "array")
                         .put("description", "1..3 items: {action, title, icon, style}; action and title are required"))
+                    .put("contentType", JSONObject()
+                        .put("type", "string")
+                        .put("description", "text (default) or markdown; markdown renders **bold**, lists, code"))
+                    .put("controls", JSONObject()
+                        .put("type", "array")
+                        .put("description", "controls under the text: {type, key, title, checked}; type is checkbox, state comes back in opts"))
                     .put("context", JSONObject()
                         .put("type", "object")
                         .put("description", "echoed back untouched"))
@@ -68,6 +75,8 @@ class DialogApi (private val context: Context) {
             title = text(args, "title"),
             buttons = buttons(args.optJSONArray("buttons")),
             style = text(args, "style"),
+            contentType = text(args, "contentType"),
+            controls = controls(args.optJSONArray("controls")),
         )
         if (check is AskCheck.Refused) return err(check.code, check.message)
         val request = (check as AskCheck.Ready).request
@@ -140,7 +149,7 @@ class DialogApi (private val context: Context) {
         // took the question back, the time ran out. `cancel` from `resolveAction` cannot tell
         // them apart, so the outcome is decided here
         val outcome = when {
-            chosen != null -> AskLogic.resolveAction(open.request.buttons, chosen)
+            chosen != null -> AskLogic.resolveAction(open.request.buttons, chosen) ?: "deny"
             open.byServer -> "cancelled"
             else -> "timeout"
         }
@@ -179,10 +188,20 @@ class DialogApi (private val context: Context) {
         // server waiting for nothing
         val chosen = runCatching { open.await(timeout) }.getOrNull()
         val action = AskLogic.resolveAction(open.request.buttons, chosen)
+        // `action: null` says "nobody pressed a button"; `timeouted` says whether that was the
+        // clock or the person closing the window. The dialog itself does not know what any of
+        // the button names mean, and does not invent one.
+        // a closed window is an answer ("nothing chosen"), a missed clock is not: the caller
+        // must be able to tell those apart
+        val timeouted = chosen == null && !open.byServer && !open.closedByHuman
         runCatching { DialogHub.shutdown(context, open) }
         val answer = JSONObject()
             .put("status", "ok")
-            .put("payload", JSONObject().put("action", action).put("context", open.context))
+            .put("payload", JSONObject()
+                .put("action", action ?: JSONObject.NULL)
+                .put("opts", open.opts())
+                .put("timeouted", timeouted)
+                .put("context", open.context))
         runCatching { submit(answer) }
             .onFailure { error ->
                 // the server may have given up on the command while the person was thinking:
@@ -225,6 +244,21 @@ class DialogApi (private val context: Context) {
                 title = text(item, "title"),
                 icon = text(item, "icon"),
                 style = text(item, "style"),
+            ))
+        }
+        return list
+    }
+
+    private fun controls (array: JSONArray?): List<RawControl> {
+        if (array == null) return emptyList()
+        val list = ArrayList<RawControl>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: JSONObject()
+            list.add(RawControl(
+                type = text(item, "type"),
+                key = text(item, "key"),
+                title = text(item, "title"),
+                checked = if (item.has("checked") && !item.isNull("checked")) item.optBoolean("checked") else null,
             ))
         }
         return list

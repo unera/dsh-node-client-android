@@ -1,6 +1,7 @@
 package ru.uvw.dshnc
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.uvw.dshnc.logic.AskButton
@@ -8,6 +9,8 @@ import ru.uvw.dshnc.logic.AskCheck
 import ru.uvw.dshnc.logic.AskLogic
 import ru.uvw.dshnc.logic.DialogStyle
 import ru.uvw.dshnc.logic.RawButton
+import ru.uvw.dshnc.logic.RawControl
+import ru.uvw.dshnc.logic.ContentKind
 import ru.uvw.dshnc.logic.Timeouts
 
 class AskLogicTest {
@@ -104,10 +107,11 @@ class AskLogicTest {
         )
         assertEquals("yes", AskLogic.resolveAction(buttons, 0))
         assertEquals("no", AskLogic.resolveAction(buttons, 1))
-        assertEquals(AskLogic.CANCEL_ACTION, AskLogic.resolveAction(buttons, null))
-        assertEquals(AskLogic.CANCEL_ACTION, AskLogic.resolveAction(buttons, -1))
-        assertEquals(AskLogic.CANCEL_ACTION, AskLogic.resolveAction(buttons, 2))
-        assertEquals(AskLogic.CANCEL_ACTION, AskLogic.resolveAction(emptyList(), 0))
+        // no button pressed: the answer says so with null instead of inventing a name
+        assertNull(AskLogic.resolveAction(buttons, null))
+        assertNull(AskLogic.resolveAction(buttons, -1))
+        assertNull(AskLogic.resolveAction(buttons, 2))
+        assertNull(AskLogic.resolveAction(emptyList(), 0))
     }
 
     @Test
@@ -121,5 +125,55 @@ class AskLogicTest {
         assertEquals(2_500L, AskLogic.timeoutMs(2500.0, 30.0, 600.0))
         // no limit of its own: a long wait is the caller's decision, not the phone's
         assertEquals(86_400_000L, AskLogic.timeoutMs(null, null, 86_400.0))
+    }
+
+    @Test
+    fun `markdown is opt-in and an unknown kind is plain text` () {
+        assertEquals(ContentKind.TEXT, AskLogic.contentKind(null))
+        assertEquals(ContentKind.TEXT, AskLogic.contentKind("text"))
+        assertEquals(ContentKind.TEXT, AskLogic.contentKind("html"))
+        assertEquals(ContentKind.MARKDOWN, AskLogic.contentKind("markdown"))
+        assertEquals(ContentKind.MARKDOWN, AskLogic.contentKind(" MarkDown "))
+    }
+
+    @Test
+    fun `controls come back by their own keys, and a bad one is refused` () {
+        val ready = AskLogic.check(
+            type = null,
+            content = "вопрос",
+            title = null,
+            buttons = listOf(RawButton("ok", "Ок")),
+            style = null,
+            contentType = "markdown",
+            controls = listOf(RawControl("checkbox", "remember", "Запомнить", true)),
+        )
+        val request = (ready as AskCheck.Ready).request
+        assertEquals(ContentKind.MARKDOWN, request.contentKind)
+        assertEquals(1, request.controls.size)
+        assertEquals("remember", request.controls[0].key)
+        assertEquals(true, request.controls[0].checked)
+
+        val unknown = AskLogic.check(
+            type = null,
+            content = "вопрос",
+            title = null,
+            buttons = listOf(RawButton("ok", "Ок")),
+            style = null,
+            controls = listOf(RawControl("slider", "volume", "Громкость", null)),
+        )
+        assertEquals("bad_args", (unknown as AskCheck.Refused).code)
+
+        val duplicate = AskLogic.check(
+            type = null,
+            content = "вопрос",
+            title = null,
+            buttons = listOf(RawButton("ok", "Ок")),
+            style = null,
+            controls = listOf(
+                RawControl("checkbox", "same", "Раз", null),
+                RawControl("checkbox", "same", "Два", null),
+            ),
+        )
+        assertEquals("bad_args", (duplicate as AskCheck.Refused).code)
     }
 }
