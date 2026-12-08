@@ -52,6 +52,9 @@ class DialogApi (private val context: Context) {
                     .put("context", JSONObject()
                         .put("type", "object")
                         .put("description", "echoed back untouched"))
+                    .put("hidden", JSONObject()
+                        .put("type", "object")
+                        .put("description", "carried back untouched and never shown; internal callers keep their own data here"))
                     .put("style", JSONObject()
                         .put("type", "string")
                         .put("description", "normal|warning|danger"))
@@ -81,6 +84,10 @@ class DialogApi (private val context: Context) {
         if (check is AskCheck.Refused) return err(check.code, check.message)
         val request = (check as AskCheck.Ready).request
         val echo = args.optJSONObject("context") ?: JSONObject()
+        // `hidden` is the caller's own luggage: the dialog neither shows nor interprets it, it
+        // only carries it back — that is how the approval side gets the session title without
+        // widening the visible dialog contract
+        val hidden = args.optJSONObject("hidden") ?: JSONObject()
         val timeout = AskLogic.timeoutMs(
             argsMs = number(args, "timeoutMs"),
             argsSeconds = number(args, "timeout"),
@@ -88,7 +95,7 @@ class DialogApi (private val context: Context) {
         )
         // whether a second question on top of the first makes sense is the caller's
         // business: the phone shows what it is given
-        val open = DialogHub.begin(context, seq, request, echo)
+        val open = DialogHub.begin(context, seq, request, echo, hidden)
         Thread({ wait(open, timeout, submit) }, "dshnc-dialog").start()
         return JSONObject().put("status", PENDING)
     }
@@ -125,6 +132,48 @@ class DialogApi (private val context: Context) {
         } else {
             context.getString(R.string.approve_title)
         }
+        // the question carries the session, the turn and the title of the conversation: the
+        // grant is remembered by them, and the grants screen shows a name, not an identifier
+        val hidden = args.optJSONObject("hidden") ?: JSONObject()
+        // `optString` turns a JSON null into the four letters "null": a missing name must stay
+        // missing, or the grants screen shows the word "null" as if it were a title
+        fun field (name: String): String? =
+            if (hidden.has(name) && !hidden.isNull(name)) hidden.optString(name).takeIf { it.isNotBlank() } else null
+        val session = field("session")
+        val turn = field("turn")
+        val sessionTitle = field("sessionTitle")
+        val store = ru.uvw.dshnc.store.TokenStore(context)
+        val nodeId = args.optJSONObject("for")?.optInt("node", 0) ?: 0
+        val nodeName = args.optJSONObject("for")?.optString("name")?.takeIf { it.isNotBlank() }
+
+        // someone else's question, and this phone was not told to accept those
+        if (remote && !store.acceptForeignApprovals) {
+            event("approve: чужой вопрос отклонён — приём не разрешён (узел ${nodeName ?: nodeId})")
+            return JSONObject().put("status", "ok").put("payload", JSONObject()
+                .put("approved", false).put("outcome", "denied").put("seconds", 0))
+        }
+
+        // an earlier promise answers instead of the person — but only for the level it was
+        // given for, or narrower
+        val wantMode = args.optString("mode").takeIf { it.isNotBlank() }
+        val granted = ru.uvw.dshnc.logic.ApprovalGrants.match(store.approvalGrants, nodeId, session, turn, wantMode)
+        if (granted != null) {
+            event("approve: по гранту (${granted.scope} ${granted.title()}) — без вопроса")
+            return JSONObject().put("status", "ok").put("payload", JSONObject()
+                .put("approved", true).put("outcome", "allow").put("seconds", 0)
+                .put("grant", granted.scope))
+        }
+
+        // The host numbers its turns and sends the number in `hidden.turn`: while the person
+        // does not write a new message, every call of the turn carries the same one
+        val controls = ArrayList<ru.uvw.dshnc.logic.AskControl>()
+        if (turn != null && session != null) {
+            controls.add(ru.uvw.dshnc.logic.AskControl("checkbox", "turn", context.getString(R.string.approve_until_turn), false))
+        }
+        if (session != null) {
+            controls.add(ru.uvw.dshnc.logic.AskControl("checkbox", "session", context.getString(R.string.approve_until_session), false))
+        }
+
         val request = AskRequest(
             title = title,
             content = text,
@@ -133,16 +182,29 @@ class DialogApi (private val context: Context) {
                 AskButton("deny", context.getString(R.string.approve_deny), "", DialogStyle.NORMAL),
             ),
             style = DialogStyle.DANGER,
+            controls = controls,
         )
         val timeout = AskLogic.timeoutMs(argsMs = null, argsSeconds = null, commandSeconds = commandSeconds)
-        val open = DialogHub.begin(context, seq, request, args)
-        event("approve seq=$seq: диалог открыт (about=" + (if (remote) "other:$target" else "self") + ", timeout=${timeout / 1000}с)")
-        Thread({ waitApproval(open, timeout, submit) }, "dshnc-approve").start()
+        val open = DialogHub.begin(context, seq, request, args, hidden)
+        event("approve seq=$seq: диалог открыт (about=" + (if (remote) "other:$target" else "self") +
+            ", timeout=${timeout / 1000}с, контролов=${controls.size}, session=${session ?: "-"}, turn=${turn ?: "-"})")
+        Thread({ waitApproval(open, timeout, submit, nodeId, nodeName, session, turn, sessionTitle, text, wantMode) }, "dshnc-approve").start()
         return JSONObject().put("status", PENDING)
     }
 
     /** The approval answer: one boolean the server reads, plus how long the person took. */
-    private fun waitApproval (open: AskPending, timeout: Long, submit: (JSONObject) -> Unit) {
+    private fun waitApproval (
+        open: AskPending,
+        timeout: Long,
+        submit: (JSONObject) -> Unit,
+        nodeId: Int,
+        nodeName: String?,
+        session: String?,
+        turn: String?,
+        sessionTitle: String?,
+        question: String,
+        mode: String?,
+    ) {
         val started = System.currentTimeMillis()
         val chosen = runCatching { open.await(timeout) }.getOrNull()
         // three different things must not look alike: the person pressed a button, the server
@@ -165,6 +227,30 @@ class DialogApi (private val context: Context) {
                 .put("approved", outcome == "allow")
                 .put("outcome", outcome)
                 .put("seconds", seconds))
+        // the ticks were given together with a yes: remember them for the turn and the session
+        if (outcome == "allow") {
+            val store = ru.uvw.dshnc.store.TokenStore(context)
+            var grants = store.approvalGrants
+            val now = System.currentTimeMillis()
+            // a session grant covers every turn of it, and a turn grant of a finished turn is
+            // dead: whichever tick was given, the turn grants of this session stop being useful
+            if (session != null) {
+                grants = ru.uvw.dshnc.logic.ApprovalGrants.pruneTurns(grants, nodeId, session, null)
+            }
+            if (open.states["turn"] == true && turn != null && session != null) {
+                grants = ru.uvw.dshnc.logic.ApprovalGrants.put(grants,
+                    ru.uvw.dshnc.logic.ApprovalGrant(
+                        nodeId, nodeName, mode, "turn", ru.uvw.dshnc.logic.ApprovalGrants.turnKey(session, turn),
+                        sessionTitle, question, now,
+                    ))
+            }
+            if (open.states["session"] == true && session != null) {
+                grants = ru.uvw.dshnc.logic.ApprovalGrants.put(grants,
+                    ru.uvw.dshnc.logic.ApprovalGrant(nodeId, nodeName, mode, "session", session, sessionTitle, question, now))
+            }
+            store.approvalGrants = grants
+            event("approve seq=${open.seq}: грантов сохранено ${grants.size} (ход=${open.states["turn"]}, сессия=${open.states["session"]})")
+        }
         // a question the server took back has no command behind it any more: sending would
         // only produce a "no such command" line in the journal and call it a failure
         if (open.byServer) {
@@ -201,7 +287,8 @@ class DialogApi (private val context: Context) {
                 .put("action", action ?: JSONObject.NULL)
                 .put("opts", open.opts())
                 .put("timeouted", timeouted)
-                .put("context", open.context))
+                .put("context", open.context)
+                .put("hidden", open.hidden))
         runCatching { submit(answer) }
             .onFailure { error ->
                 // the server may have given up on the command while the person was thinking:

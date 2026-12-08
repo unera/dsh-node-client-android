@@ -72,6 +72,21 @@ class TokenStore(private val context: Context) {
         set(value) = write("nodeId", value?.toString())
 
     /**
+     * The permissions the person gave once: "ask no more for this session / this turn".
+     *
+     * Stored with the rest of the node state, so a restart of the app or of the phone does not
+     * ask again. Matching and parsing live in `logic/ApprovalGrants`.
+     */
+    var approvalGrants: List<ru.uvw.dshnc.logic.ApprovalGrant>
+        get() = ru.uvw.dshnc.logic.ApprovalGrants.parse(read("approvalGrants"))
+        set(value) = write("approvalGrants", ru.uvw.dshnc.logic.ApprovalGrants.toJson(value))
+
+    /** Whether this device answers questions about OTHER nodes at all. Off unless the owner says so. */
+    var acceptForeignApprovals: Boolean
+        get() = read("acceptForeignApprovals") == "true"
+        set(value) = write("acceptForeignApprovals", if (value) "true" else "false")
+
+    /**
      * The aliases this node answers to, as the phone keeps them.
      *
      * A local copy: editing it changes nothing on the server, and the exchange is the two

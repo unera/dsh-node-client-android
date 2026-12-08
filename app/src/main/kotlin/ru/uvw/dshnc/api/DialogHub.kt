@@ -28,7 +28,13 @@ import ru.uvw.dshnc.logic.DialogStyle
  * The wait is a latch, not a loop with a flag: the answer comes from another thread — the
  * window, a notification button, the server's cancel — and exactly one of those wins.
  */
-class AskPending (val seq: Long, val request: AskRequest, val context: JSONObject) {
+class AskPending (
+    val seq: Long,
+    val request: AskRequest,
+    val context: JSONObject,
+    /** The caller's own data: never shown, returned as it came. */
+    val hidden: JSONObject = JSONObject(),
+) {
     /**
      * The state of the controls under the text, by key.
      *
@@ -144,8 +150,8 @@ object DialogHub {
     }
 
     /** Register a question and show it: a notification always, a window when it can appear. */
-    fun begin (context: Context, seq: Long, request: AskRequest, echo: JSONObject): AskPending {
-        val created = AskPending(seq, request, echo)
+    fun begin (context: Context, seq: Long, request: AskRequest, echo: JSONObject, hidden: JSONObject = JSONObject()): AskPending {
+        val created = AskPending(seq, request, echo, hidden)
         open[seq] = created
         present(context, created)
         return created

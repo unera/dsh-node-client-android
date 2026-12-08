@@ -54,7 +54,15 @@ object Ui {
     }
 
     /** An item: the name large, the explanation small and muted. */
-    fun item (activity: Activity, title: String, subtitle: String?, onClick: (() -> Unit)?): LinearLayout {
+    // onLongClick стоит ДО onClick: последним параметром идёт обычное действие, иначе
+    // trailing-лямбда у всех вызовов уехала бы в долгое нажатие
+    fun item (
+        activity: Activity,
+        title: String,
+        subtitle: String?,
+        onLongClick: (() -> Unit)? = null,
+        onClick: (() -> Unit)? = null,
+    ): LinearLayout {
         val density = activity.resources.displayMetrics.density
         return LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -63,10 +71,17 @@ object Ui {
                 isClickable = true
                 setOnClickListener { onClick() }
             }
+            if (onLongClick != null) {
+                // срабатывает само, не дожидаясь, пока палец уберут
+                isLongClickable = true
+                setOnLongClickListener { onLongClick(); true }
+            }
             addView(TextView(activity).apply {
                 text = title
                 textSize = 18f
-                setTextColor(if (onClick != null) Color.WHITE else Color.parseColor("#8a8a8a"))
+                // Заголовок всегда белый, подписи серые: раньше цвет зависел от наличия
+                // действия, и заголовок без действия выглядел как подпись
+                setTextColor(Color.WHITE)
             })
             if (!subtitle.isNullOrBlank()) {
                 addView(TextView(activity).apply {

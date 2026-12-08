@@ -477,6 +477,49 @@ class SectionActivity : AppCompatActivity() {
             push(Ui.divider(this))
         }
 
+        // ── вопросы о правах ────────────────────────────────────────────────
+        // По умолчанию телефон отвечает только за себя: чужой вопрос — это просьба
+        // разрешить что-то на другой машине, и её владелец решает сам.
+        push(switchRow(
+            "Принимать вопросы о других узлах",
+            store.acceptForeignApprovals,
+            "Включено — на этот телефон могут приходить вопросы о доступе к другим машинам этого DSH. " +
+                "Выключено — такие вопросы отклоняются без показа.",
+        ) { on -> store.acceptForeignApprovals = on })
+        push(Ui.divider(this))
+
+        push(Ui.group(this, "Выданные разрешения"))
+        // только разрешения на сессию: разрешение «до конца хода» живёт минуты и в списке
+        // настроек было бы мусором, который нечего отзывать
+        val grants = store.approvalGrants.filter { it.scope == "session" }
+        if (grants.isEmpty()) {
+            push(Ui.item(this, "Пока пусто", "Разрешения «до конца хода» и «до конца сессии» появятся здесь, и их можно будет отозвать", null))
+        } else {
+            for (grant in grants.sortedByDescending { it.at }) {
+                val when_ = java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date(grant.at))
+                val who = grant.nodeName ?: "узел ${grant.node}"
+                val scope = if (grant.scope == "session") "до конца сессии" else "до конца хода"
+                // Тап по строке больше ничего не удаляет: разрешение отзывается долгим
+                // нажатием, и оно срабатывает сразу, а не при отжатии пальца
+                push(Ui.item(
+                    this,
+                    grant.title(),
+                    "$who · $scope · $when_",
+                    onLongClick = {
+                        store.approvalGrants = ru.uvw.dshnc.logic.ApprovalGrants.remove(store.approvalGrants, grant)
+                        recreate()
+                    },
+                ))
+                push(Ui.divider(this))
+            }
+            push(Ui.item(this, "Отозвать все", "Удалить все выданные разрешения", {
+                store.approvalGrants = emptyList()
+                recreate()
+            }))
+        }
+        push(Ui.divider(this))
+
         push(Ui.item(this, "Известные VPN", "Клиенты, которые узел умеет включать и выключать своим запросом", null))
         push(Ui.divider(this))
         for (client in ru.uvw.dshnc.logic.VpnClient.KNOWN) {
