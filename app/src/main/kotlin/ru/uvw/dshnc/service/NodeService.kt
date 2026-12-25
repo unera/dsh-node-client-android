@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -23,6 +25,7 @@ import org.json.JSONObject
 import ru.uvw.dshnc.CrashLog
 import ru.uvw.dshnc.R
 import ru.uvw.dshnc.api.ApiException
+import ru.uvw.dshnc.api.ByecensorApi
 import ru.uvw.dshnc.api.FilesApi
 import ru.uvw.dshnc.api.NodeApi
 import ru.uvw.dshnc.api.DeviceApi
@@ -63,6 +66,32 @@ class NodeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loop: Job? = null
     private var channelRef: Socket? = null
+    private val byecensor by lazy { ByecensorApi(this) }
+    @Volatile private var reannounceRequested = false
+
+    /** Ask the loop to re-announce without losing a reset that arrives mid-announce. */
+    private fun requestReannounce(reason: String) {
+        reannounceRequested = true
+        log("byecensor: $reason — переобъявление")
+        runCatching { channelRef?.close() }
+        channelRef = null
+        pingJob?.cancel()
+        channelOpen = false
+        runCatching { closedSignal.trySend(Unit) }
+    }
+
+    /** byecensor's local MCP server announces itself after starting or being configured. */
+    private val mcpReady = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            scope.launch {
+                val changed = byecensor.refresh()
+                byecensor.watchEvents { updated ->
+                    if (updated) scope.launch { requestReannounce("tools/list изменился") }
+                }
+                if (changed) requestReannounce("контракт обновлён")
+            }
+        }
+    }
     /**
      * The address the running loop was built for.
      *
@@ -141,6 +170,9 @@ class NodeService : Service() {
             acquire()
         }
         log("service onCreate: sdk=${Build.VERSION.SDK_INT}, network=${NodeLog.network(this)}, starts=${TokenStore(this).starts}")
+        runCatching {
+            registerReceiver(mcpReady, IntentFilter(ByecensorApi.ACTION_READY), Context.RECEIVER_EXPORTED)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -237,9 +269,8 @@ class NodeService : Service() {
      */
     private fun announceRules (): JSONArray = SessionApi.rules()
 
-    private suspend fun run (base: String) {
-        val api = NodeApi(base)
-        // what we can do: files inside the allowed directories
+    /** The whole API list the node declares, including byecensor's cached MCP tools. */
+    private fun buildApis (): JSONArray {
         val apis = JSONArray()
             .put(FilesApi.schema(NodeApi.VERSION))
             .put(SessionApi.schema())
@@ -248,6 +279,12 @@ class NodeService : Service() {
             .put(DeviceApi(this).schema())
             .put(voice.schema())
             .put(ShellApi(TokenStore(this).roots).schema())
+        byecensor.schema()?.let { apis.put(it) }
+        return apis
+    }
+
+    private suspend fun run (base: String) {
+        val api = NodeApi(base)
         // the list of directories is set in the settings and lives in the node state
         val files = FilesApi(this, TokenStore(this).roots)
         val session = SessionApi(this)
@@ -259,6 +296,7 @@ class NodeService : Service() {
         epoch = TokenStore(this).epoch
         while (!stopRequested) {
             try {
+                reannounceRequested = false
                 // The token is read anew on every round, and this is the whole point: a pairing
                 // or an approval may put a fresh one in the store while this loop is already
                 // running. A loop that keeps the token it started with hammers the server with
@@ -285,6 +323,9 @@ class NodeService : Service() {
                 // every announce is a new connection generation: the counter grows, otherwise
                 // the server takes this instance for the one it has just dropped
                 clientEpoch = TokenStore(this).nextClientEpoch()
+                byecensor.ensureConfigured()
+                byecensor.refresh()
+                val apis = buildApis()
                 // `epoch: null` is not a gap but a statement: "everything you issued to me is
                 // dead". That is what closes the commands of the previous life on the server,
                 // and it is why the reset never repairs anything locally
@@ -306,6 +347,10 @@ class NodeService : Service() {
                 // this phone from a question about another machine (`args.for`)
                 answer.optInt("node", 0).takeIf { it > 0 }?.let { TokenStore(this).nodeId = it }
                 log("announce ok за ${System.currentTimeMillis() - announceAt}мс, epoch=$epoch")
+                if (reannounceRequested) continue
+                byecensor.watchEvents { changed ->
+                    if (changed) scope.launch { requestReannounce("tools/list изменился") }
+                }
                 runCatching { TokenStore(this@NodeService).connected = true }
                 // the announce only proves the server answers over HTTP: the channel is
                 // still closed, so the notification keeps naming the attempt, not the result
@@ -801,6 +846,7 @@ class NodeService : Service() {
                 method == "copyFromDevice" -> transfer.upload(seq, args, commandSeconds)
                 method == "pipeFromDevice" -> pipe.from(seq, PipeApi.raw(args), commandSeconds).toJson()
                 method == "pipeToDevice" -> pipe.to(seq, PipeApi.raw(args), commandSeconds).toJson()
+                byecensor.handles(method) -> byecensor.call(method, args)
                 else -> files.handle(method, args)
             }
             // a dialog is answered by the person, not by this loop: the answer arrives from
@@ -993,6 +1039,7 @@ class NodeService : Service() {
     override fun onDestroy() {
         // a service that goes away must not leave the speaker busy
         runCatching { voice.shutdown() }
+        runCatching { unregisterReceiver(mcpReady) }
         alive = false
         log("service onDestroy: channelOpen=$channelOpen, client_epoch=$clientEpoch")
         instance = null

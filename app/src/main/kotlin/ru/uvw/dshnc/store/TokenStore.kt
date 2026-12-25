@@ -413,6 +413,26 @@ class TokenStore(private val context: Context) {
         get() = read("watchdog")?.toLongOrNull() ?: 0L
         set(value) = write("watchdog", value.toString())
 
+    /** Local MCP port of byecensor; 0 means not configured yet. */
+    var mcpPort: Int
+        get() = read("mcpPort")?.toIntOrNull() ?: 0
+        set(value) = write("mcpPort", if (value > 0) value.toString() else null)
+
+    /** Shared Bearer token for byecensor's local MCP server. */
+    var mcpToken: String?
+        get() = read("mcpToken")
+        set(value) = write("mcpToken", value?.trim()?.takeIf { it.isNotBlank() })
+
+    /** Contract version last seen from byecensor (serverInfo.contract). */
+    var mcpContract: String?
+        get() = read("mcpContract")
+        set(value) = write("mcpContract", value?.takeIf { it.isNotBlank() })
+
+    /** Last successfully discovered MCP tools/list, kept while byecensor is unavailable. */
+    var mcpTools: String?
+        get() = read("mcpTools")
+        set(value) = write("mcpTools", value)
+
     fun clear() {
         // the address and the device identity stay: "forget the connection" is about
         // the token, not about the phone having become another phone. Otherwise
