@@ -73,6 +73,10 @@
         </intent>
     </queries>
 
+    <permission
+        android:name="ru.uvw.dshnc.permission.MCP_READY"
+        android:protectionLevel="normal" />
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

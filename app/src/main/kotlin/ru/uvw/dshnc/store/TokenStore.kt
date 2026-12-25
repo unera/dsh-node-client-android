@@ -30,8 +30,10 @@ class TokenStore(private val context: Context) {
         null
     }
 
+    @Synchronized
     private fun read(key: String): String? = fromPrefs(key) ?: fromFile(key)
 
+    @Synchronized
     private fun write(key: String, value: String?) {
         try {
             if (value == null) prefs.edit().remove(key).commit() else prefs.edit().putString(key, value).commit()
@@ -422,6 +424,16 @@ class TokenStore(private val context: Context) {
     var mcpToken: String?
         get() = read("mcpToken")
         set(value) = write("mcpToken", value?.trim()?.takeIf { it.isNotBlank() })
+
+    /** True after the first successful MCP initialize/tools/list. */
+    var mcpConfirmed: Boolean
+        get() = read("mcpConfirmed") == "1"
+        set(value) = write("mcpConfirmed", if (value) "1" else null)
+
+    /** When the port/token were last offered to byecensor through ConfigActivity. */
+    var mcpSentAt: Long
+        get() = read("mcpSentAt")?.toLongOrNull() ?: 0L
+        set(value) = write("mcpSentAt", value.toString())
 
     /** Contract version last seen from byecensor (serverInfo.contract). */
     var mcpContract: String?

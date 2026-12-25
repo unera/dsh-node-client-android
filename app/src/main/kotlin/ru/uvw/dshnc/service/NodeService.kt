@@ -65,7 +65,7 @@ import ru.uvw.dshnc.store.TokenStore
 class NodeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loop: Job? = null
-    private var channelRef: Socket? = null
+    @Volatile private var channelRef: Socket? = null
     private val byecensor by lazy { ByecensorApi(this) }
     @Volatile private var reannounceRequested = false
 
@@ -73,8 +73,10 @@ class NodeService : Service() {
     private fun requestReannounce(reason: String) {
         reannounceRequested = true
         log("byecensor: $reason — переобъявление")
+        // Only the loop owns channelRef; closing the current socket wakes waitForWork and lets
+        // the next iteration announce with the refreshed tools. Never null the reference here:
+        // the loop may have just assigned a fresh channel concurrently.
         runCatching { channelRef?.close() }
-        channelRef = null
         pingJob?.cancel()
         channelOpen = false
         runCatching { closedSignal.trySend(Unit) }
@@ -171,7 +173,13 @@ class NodeService : Service() {
         }
         log("service onCreate: sdk=${Build.VERSION.SDK_INT}, network=${NodeLog.network(this)}, starts=${TokenStore(this).starts}")
         runCatching {
-            registerReceiver(mcpReady, IntentFilter(ByecensorApi.ACTION_READY), Context.RECEIVER_EXPORTED)
+            registerReceiver(
+                mcpReady,
+                IntentFilter(ByecensorApi.ACTION_READY),
+                ByecensorApi.PERMISSION_READY,
+                null,
+                Context.RECEIVER_EXPORTED,
+            )
         }
     }
 
@@ -398,6 +406,10 @@ class NodeService : Service() {
                 )
                 // we close the previous connection if it is still there: two live
                 // sockets give "the pings go but the server considers us offline"
+                if (reannounceRequested) {
+                    runCatching { channel.close() }
+                    continue
+                }
                 runCatching { channelRef?.takeIf { it !== channel }?.close() }
                 channelRef = channel
                 channelOpen = false
@@ -412,6 +424,10 @@ class NodeService : Service() {
                     System.currentTimeMillis() < openUntil
                 ) {
                     delay(100)
+                }
+                if (reannounceRequested) {
+                    runCatching { channel.close() }
+                    continue
                 }
                 startPing(channel)
                 // we wait while the channel is alive; it closed — we go for another round
@@ -760,8 +776,9 @@ class NodeService : Service() {
         // Only by the server's frame: there is no polling at all. Silence in the channel
         // is normal, while closing the channel wakes the loop instantly so that we reconnect.
         while (!stopRequested && storeConnected()) {
+            if (reannounceRequested) return
             kotlinx.coroutines.withTimeoutOrNull(60_000L) { closedSignal.receive() }
-            if (stopRequested || !storeConnected()) return
+            if (stopRequested || !storeConnected() || reannounceRequested) return
             harvest(api, token, files, session, transfer, notifications, device, shell, pipe)
         }
     }
@@ -817,8 +834,10 @@ class NodeService : Service() {
             if (method == "#INTERNAL.APPROVE") {
                 runCatching { ru.uvw.dshnc.store.TokenStore(this).addEvent("control", "$method seq=$seq") }
             }
-            val refused = ru.uvw.dshnc.logic.Grants.needed(method)?.let { grant ->
-                if (ru.uvw.dshnc.logic.Grants.allows(method) { ru.uvw.dshnc.store.TokenStore(this).grant(it.key) }) null
+            val needed = ru.uvw.dshnc.logic.Grants.needed(method)
+                ?: if (byecensor.handles(method)) ru.uvw.dshnc.logic.Grants.Grant.BYECENSOR else null
+            val refused = needed?.let { grant ->
+                if (ru.uvw.dshnc.store.TokenStore(this).grant(grant.key)) null
                 else ru.uvw.dshnc.logic.Grants.refusal(grant)
             }
             val outcome = when {
@@ -1039,6 +1058,7 @@ class NodeService : Service() {
     override fun onDestroy() {
         // a service that goes away must not leave the speaker busy
         runCatching { voice.shutdown() }
+        runCatching { byecensor.stopEvents() }
         runCatching { unregisterReceiver(mcpReady) }
         alive = false
         log("service onDestroy: channelOpen=$channelOpen, client_epoch=$clientEpoch")

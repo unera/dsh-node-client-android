@@ -619,6 +619,7 @@ class SectionActivity : AppCompatActivity() {
         ru.uvw.dshnc.logic.Grants.Grant.VOICE -> "Выключено — голосовой чат и синтез не работают"
         ru.uvw.dshnc.logic.Grants.Grant.CAMERA -> "Выключено — снимок и список фотографий отвечают отказом"
         ru.uvw.dshnc.logic.Grants.Grant.NOTIFY -> "Выключено — уведомления и вопросы на телефоне не показываются"
+        ru.uvw.dshnc.logic.Grants.Grant.BYECENSOR -> "Выключено — управление byecensor (журнал, настройки, статус) отвечает отказом"
     }
 
     /** One permission line: a title, a state, and a sentence about what happens without it. */

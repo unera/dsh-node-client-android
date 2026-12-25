@@ -3,17 +3,21 @@ package ru.uvw.dshnc.api
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.uvw.dshnc.BuildConfig
+import ru.uvw.dshnc.logic.ByecensorMcp
 import ru.uvw.dshnc.store.TokenStore
-import java.security.MessageDigest
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -28,15 +32,16 @@ class ByecensorApi(private val context: Context) {
     companion object {
         const val PACKAGE = "ru.uvw.byecensor"
         const val ACTIVE_PACKAGE = "ru.uvw.dshnc"
-        const val API_NAME = "byecensor"
         const val ACTION_READY = "ru.uvw.byecensor.MCP_READY"
-        const val UNAVAILABLE = "Управление временно недоступно, возможно приложение не запущено."
+        const val PERMISSION_READY = "ru.uvw.dshnc.permission.MCP_READY"
+        const val UNAVAILABLE = ByecensorMcp.UNAVAILABLE
     }
+
+    private class RpcFailure(message: String, val unavailable: Boolean = false) : Exception(message)
 
     private val store = TokenStore(context)
     private val media = "application/json; charset=utf-8".toMediaType()
     private val sequence = AtomicInteger(1)
-    private val watching = AtomicBoolean(false)
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(500, TimeUnit.MILLISECONDS)
@@ -51,6 +56,8 @@ class ByecensorApi(private val context: Context) {
 
     @Volatile private var tools: JSONArray? = parseTools(store.mcpTools)
     @Volatile private var contract: String? = store.mcpContract
+    @Volatile private var confirmed = store.mcpConfirmed
+    @Volatile private var eventsCall: Call? = null
 
     private fun parseTools(raw: String?): JSONArray? = try {
         if (raw.isNullOrBlank()) null else JSONArray(raw).takeIf { it.length() > 0 }
@@ -62,26 +69,37 @@ class ByecensorApi(private val context: Context) {
 
     /**
      * Generate a port and token once, store them locally and offer them to byecensor through its
-     * ConfigActivity. If byecensor is not installed the call is simply skipped; byecensor will
-     * announce itself later through MCP_READY when it starts.
+     * ConfigActivity. Until the first successful initialize the offer is repeated with a throttle
+     * (a background activity start can be silently refused, or byecensor may not have bound the
+     * port); after that it is never sent again unless the store is cleared.
      */
     fun ensureConfigured() {
-        if (configured()) return
-        runCatching { context.packageManager.getPackageInfo(PACKAGE, 0) }.getOrNull() ?: return
-        val port = runCatching {
-            java.net.ServerSocket().use { socket ->
-                socket.reuseAddress = true
-                socket.bind(java.net.InetSocketAddress("127.0.0.1", 0))
-                socket.localPort
-            }
-        }.getOrNull() ?: return
-        if (port !in 1024..65535) return
-        val alphabet = "abcdefghijkmnopqrstuvwxyz23456789"
-        val random = SecureRandom()
-        val token = (1..24).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("")
-        store.mcpPort = port
-        store.mcpToken = token
-        sendConfig(port, token)
+        val now = System.currentTimeMillis()
+        if (!configured()) {
+            runCatching { context.packageManager.getPackageInfo(PACKAGE, 0) }.getOrNull() ?: return
+            val port = runCatching {
+                java.net.ServerSocket().use { socket ->
+                    socket.reuseAddress = true
+                    socket.bind(java.net.InetSocketAddress("127.0.0.1", 0))
+                    socket.localPort
+                }
+            }.getOrNull() ?: return
+            if (port !in 1024..65535) return
+            val alphabet = "abcdefghijkmnopqrstuvwxyz23456789"
+            val random = SecureRandom()
+            val token = (1..24).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("")
+            store.mcpPort = port
+            store.mcpToken = token
+            store.mcpConfirmed = false
+            store.mcpSentAt = now
+            confirmed = false
+            sendConfig(port, token)
+            return
+        }
+        if (!confirmed && now - store.mcpSentAt >= 30_000) {
+            store.mcpSentAt = now
+            sendConfig(store.mcpPort, store.mcpToken.orEmpty())
+        }
     }
 
     fun sendConfig(port: Int = store.mcpPort, token: String = store.mcpToken.orEmpty()) {
@@ -102,12 +120,12 @@ class ByecensorApi(private val context: Context) {
         }
     }
 
-    /** One JSON-RPC request to POST /mcp; null on any transport/HTTP error. */
-    private fun rpc(method: String, params: JSONObject, id: Int = sequence.getAndIncrement()): JSONObject? {
-        if (!configured()) return null
+    /** One JSON-RPC request; throws RpcFailure with a diagnostic message on any failure. */
+    private fun rpc(method: String, params: JSONObject, id: Int? = sequence.getAndIncrement()): JSONObject {
+        if (!configured()) throw RpcFailure(UNAVAILABLE, true)
         val body = JSONObject()
             .put("jsonrpc", "2.0")
-            .put("id", id)
+            .also { if (id != null) it.put("id", id) }
             .put("method", method)
             .put("params", params)
         val request = Request.Builder()
@@ -115,86 +133,69 @@ class ByecensorApi(private val context: Context) {
             .header("Authorization", "Bearer ${store.mcpToken.orEmpty()}")
             .post(body.toString().toRequestBody(media))
             .build()
-        return runCatching {
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val text = response.body?.string().orEmpty()
-                if (text.isBlank()) null else JSONObject(text)
-            }
-        }.getOrNull()
-    }
-
-    /** Canonical form for the digest: names/descriptions/input schemas, sorted by tool name. */
-    private fun canonical(list: JSONArray): String {
-        val byName = sortedMapOf<String, JSONObject>()
-        for (i in 0 until list.length()) {
-            val item = list.optJSONObject(i) ?: continue
-            val name = item.optString("name")
-            if (name.isNotEmpty()) byName[name] = JSONObject()
-                .put("name", name)
-                .put("description", item.optString("description"))
-                .put("inputSchema", item.optJSONObject("inputSchema") ?: JSONObject())
+        val response = try {
+            http.newCall(request).execute()
+        } catch (_: SocketTimeoutException) {
+            throw RpcFailure("byecensor не ответил вовремя", false)
+        } catch (_: ConnectException) {
+            throw RpcFailure(UNAVAILABLE, true)
+        } catch (_: IOException) {
+            throw RpcFailure(UNAVAILABLE, true)
         }
-        val obj = JSONObject()
-        for ((name, item) in byName) obj.put(name, item)
-        return obj.toString()
+        response.use {
+            val text = it.body?.string().orEmpty()
+            if (!it.isSuccessful) {
+                if (it.code == 401) throw RpcFailure("byecensor отклонил MCP-токен", false)
+                throw RpcFailure("byecensor ответил HTTP ${it.code}", false)
+            }
+            if (text.isBlank()) return JSONObject()
+            return try {
+                JSONObject(text)
+            } catch (_: Throwable) {
+                throw RpcFailure("byecensor вернул не JSON", false)
+            }
+        }
     }
 
     /**
      * Fetch initialize + tools/list from byecensor and update the local cache.
      * @returns true when the contract version or the tool list changed (or was discovered first).
      */
+    @Synchronized
     fun refresh(): Boolean {
         if (!configured()) return false
-        val init = rpc("initialize", JSONObject()) ?: return false
-        val initResult = init.optJSONObject("result") ?: return false
-        val info = initResult.optJSONObject("serverInfo") ?: return false
-        val newContract = info.optString("contract").trim().takeIf { it.isNotBlank() } ?: return false
-        val listed = rpc("tools/list", JSONObject()) ?: return false
-        val newTools = listed.optJSONObject("result")?.optJSONArray("tools") ?: return false
-        if (newTools.length() == 0) return false
-        val oldContract = contract
-        val oldTools = tools
-        val changed = oldContract != newContract ||
-            (oldTools == null || canonical(oldTools) != canonical(newTools))
-        contract = newContract
-        tools = newTools
-        store.mcpContract = newContract
-        store.mcpTools = newTools.toString()
-        return changed
+        return try {
+            val init = rpc("initialize", ByecensorMcp.initializeParams(BuildConfig.VERSION_NAME))
+            val initResult = init.optJSONObject("result") ?: return false
+            val info = initResult.optJSONObject("serverInfo") ?: return false
+            val newContract = info.optString("contract").trim().takeIf { it.isNotBlank() } ?: return false
+            // MCP notification after initialize; an old byecensor may answer 404/405, ignore it
+            runCatching { rpc("notifications/initialized", JSONObject(), id = null) }
+            val listed = rpc("tools/list", JSONObject())
+            val newTools = listed.optJSONObject("result")?.optJSONArray("tools") ?: return false
+            if (newTools.length() == 0) return false
+            val oldContract = contract
+            val oldTools = tools
+            val changed = oldContract != newContract ||
+                (oldTools == null || ByecensorMcp.canonical(oldTools) != ByecensorMcp.canonical(newTools))
+            contract = newContract
+            tools = newTools
+            store.mcpContract = newContract
+            store.mcpTools = newTools.toString()
+            if (!confirmed) {
+                confirmed = true
+                store.mcpConfirmed = true
+            }
+            changed
+        } catch (_: Throwable) {
+            false
+        }
     }
 
-    /** dsh-nodes API schema from the cached tool list, or null when nothing is known yet. */
-    fun schema(): JSONObject? {
-        val version = contract ?: return null
-        val list = tools ?: return null
-        val methods = JSONArray()
-        for (i in 0 until list.length()) {
-            val tool = list.optJSONObject(i) ?: continue
-            val name = tool.optString("name")
-            if (name.isEmpty()) continue
-            val input = tool.optJSONObject("inputSchema") ?: JSONObject()
-                .put("type", "object").put("properties", JSONObject())
-            methods.put(JSONObject()
-                .put("method", name)
-                .put("description", tool.optString("description"))
-                .put("args", input)
-                .put("returns", "object"))
-        }
-        if (methods.length() == 0) return null
-        return JSONObject()
-            .put("name", API_NAME)
-            .put("version", version)
-            .put("methods", methods)
-    }
+    @Synchronized
+    fun schema(): JSONObject? = ByecensorMcp.schema(contract, tools)
 
-    fun handles(method: String): Boolean {
-        val list = tools ?: return false
-        for (i in 0 until list.length()) {
-            if (list.optJSONObject(i)?.optString("name") == method) return true
-        }
-        return false
-    }
+    fun handles(method: String): Boolean = ByecensorMcp.handles(method, tools)
 
     private fun error(message: String, code: String = "error") = JSONObject()
         .put("status", "error").put("code", code).put("message", message)
@@ -203,10 +204,15 @@ class ByecensorApi(private val context: Context) {
 
     fun call(method: String, args: JSONObject): JSONObject {
         if (!configured()) return error(UNAVAILABLE, "unavailable")
-        val response = rpc("tools/call", JSONObject()
-            .put("name", method)
-            .put("arguments", args))
-            ?: return error(UNAVAILABLE, "unavailable")
+        val response = try {
+            rpc("tools/call", JSONObject()
+                .put("name", method)
+                .put("arguments", args))
+        } catch (failure: RpcFailure) {
+            return error(failure.message ?: UNAVAILABLE, if (failure.unavailable) "unavailable" else "error")
+        } catch (_: Throwable) {
+            return error(UNAVAILABLE, "unavailable")
+        }
         val rpcError = response.optJSONObject("error")
         if (rpcError != null) {
             return error(rpcError.optString("message").ifBlank { "byecensor: ошибка вызова" }, "error")
@@ -234,39 +240,45 @@ class ByecensorApi(private val context: Context) {
     }
 
     /**
-     * Open the SSE stream for notifications/tools/list_changed. On each notification the cache is
-     * refreshed and [onChange] is called with true when the contract/tools changed. There is no
-     * polling and no reconnect loop: the stream ends when byecensor stops, and MCP_READY or the
-     * next announce starts a new one.
+     * Open the SSE stream for notifications/tools/list_changed. A new call cancels the previous
+     * stream; there is no polling and no reconnect loop: the stream ends when byecensor stops,
+     * and MCP_READY or the next announce starts a new one.
      */
     fun watchEvents(onChange: (Boolean) -> Unit) {
         if (!configured()) return
-        if (!watching.compareAndSet(false, true)) return
         val port = store.mcpPort
         val token = store.mcpToken.orEmpty()
+        eventsCall?.cancel()
+        val request = Request.Builder()
+            .url("http://127.0.0.1:$port/mcp/events")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        val call = eventsHttp.newCall(request)
+        eventsCall = call
         Thread({
             try {
-                val request = Request.Builder()
-                    .url("http://127.0.0.1:$port/mcp/events")
-                    .header("Authorization", "Bearer $token")
-                    .get()
-                    .build()
-                eventsHttp.newCall(request).execute().use { response ->
+                call.execute().use { response ->
                     if (!response.isSuccessful) return@use
                     val source = response.body?.source() ?: return@use
                     while (!source.exhausted()) {
                         val line = source.readUtf8Line() ?: break
-                        if (line.contains("notifications/tools/list_changed")) {
+                        if (ByecensorMcp.isToolsChanged(line)) {
                             val changed = refresh()
                             onChange(changed)
                         }
                     }
                 }
             } catch (_: Throwable) {
-                // byecensor is gone or was never there: stay silent, the cache stays in place
+                // byecensor is gone or cancelled: stay silent, the cache stays in place
             } finally {
-                watching.set(false)
+                if (eventsCall === call) eventsCall = null
             }
         }, "byecensor-mcp-events").apply { isDaemon = true }.start()
+    }
+
+    fun stopEvents() {
+        eventsCall?.cancel()
+        eventsCall = null
     }
 }
