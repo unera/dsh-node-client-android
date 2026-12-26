@@ -1,0 +1,14 @@
+{
+  "connections": [
+    {
+      "name": "byecensor",
+      "title": "Управление byecensor",
+      "package": "ru.uvw.byecensor",
+      "authority": "ru.uvw.byecensor.config",
+      "configure": "configure",
+      "readyAction": "ru.uvw.byecensor.MCP_READY",
+      "readyPermission": "ru.uvw.dshnc.permission.MCP_READY",
+      "grant": "byecensor"
+    }
+  ]
+}

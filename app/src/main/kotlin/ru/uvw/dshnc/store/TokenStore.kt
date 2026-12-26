@@ -415,6 +415,10 @@ class TokenStore(private val context: Context) {
         get() = read("watchdog")?.toLongOrNull() ?: 0L
         set(value) = write("watchdog", value.toString())
 
+    /** Per-connection MCP bridge state (port, token, cached tools), keyed by connection name. */
+    fun mcpState (name: String): String? = read("mcp-state:$name")
+    fun setMcpState (name: String, value: String?) = write("mcp-state:$name", value)
+
     /** Local MCP port of byecensor; 0 means not configured yet. */
     var mcpPort: Int
         get() = read("mcpPort")?.toIntOrNull() ?: 0

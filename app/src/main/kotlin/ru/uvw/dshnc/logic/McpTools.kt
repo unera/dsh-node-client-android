@@ -8,7 +8,7 @@ import org.json.JSONObject
  * method names and SSE notification recognition. Kept free of Android/OkHttp so the rules are
  * testable on the JVM.
  */
-object ByecensorMcp {
+object McpTools {
     const val API_NAME = "byecensor"
     const val PROTOCOL = "2024-11-05"
     const val UNAVAILABLE = "Управление временно недоступно, возможно приложение не запущено."
@@ -30,7 +30,7 @@ object ByecensorMcp {
     }
 
     /** dsh-nodes API schema from the cached MCP tools, or null when nothing is known yet. */
-    fun schema(contract: String?, tools: JSONArray?): JSONObject? {
+    fun schema(apiName: String, contract: String?, tools: JSONArray?): JSONObject? {
         val version = contract ?: return null
         val list = tools ?: return null
         val methods = JSONArray()
@@ -48,10 +48,13 @@ object ByecensorMcp {
         }
         if (methods.length() == 0) return null
         return JSONObject()
-            .put("name", API_NAME)
+            .put("name", apiName)
             .put("version", version)
             .put("methods", methods)
     }
+
+    fun schema(contract: String?, tools: JSONArray?): JSONObject? =
+        schema(API_NAME, contract, tools)
 
     fun names(tools: JSONArray?): Set<String> {
         if (tools == null) return emptySet()

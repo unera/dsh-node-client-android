@@ -24,7 +24,6 @@ object Grants {
         VOICE("voice", "Голос"),
         CAMERA("camera", "Камера"),
         NOTIFY("notify", "Уведомления и вопросы"),
-        BYECENSOR("byecensor", "Управление byecensor"),
         ;
 
         companion object {
@@ -57,8 +56,6 @@ object Grants {
         method == "debug_info" -> Grant.DEBUG
         method == "apps" -> Grant.DEBUG
         method == "post" || method == "ask" -> Grant.NOTIFY
-        method == "journal_export" || method == "journal_read" || method == "config_get" ||
-            method == "config_set" || method == "status" -> Grant.BYECENSOR
         method == "say" || method == "stop" || method == "chat" || method == "activity" ||
             method == "answer" || method == "play" || method == "record" || method == "caps" -> Grant.VOICE
         else -> null

@@ -9,10 +9,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import ru.uvw.dshnc.logic.ByecensorMcp
+import ru.uvw.dshnc.logic.McpTools
 
 @RunWith(RobolectricTestRunner::class)
-class ByecensorMcpTest {
+class McpToolsTest {
     private fun tools(): JSONArray = JSONArray()
         .put(JSONObject().put("name", "journal_read")
             .put("description", "read")
@@ -25,7 +25,7 @@ class ByecensorMcpTest {
     fun `canonical is stable for reordered tools`() {
         val a = tools()
         val b = JSONArray().put(a.getJSONObject(1)).put(a.getJSONObject(0))
-        assertEquals(ByecensorMcp.canonical(a), ByecensorMcp.canonical(b))
+        assertEquals(McpTools.canonical(a), McpTools.canonical(b))
     }
 
     @Test
@@ -34,7 +34,7 @@ class ByecensorMcpTest {
         val b = JSONArray(a.toString()).also {
             it.getJSONObject(0).put("description", "read журнал")
         }
-        assertFalse(ByecensorMcp.canonical(a) == ByecensorMcp.canonical(b))
+        assertFalse(McpTools.canonical(a) == McpTools.canonical(b))
     }
 
     @Test
@@ -43,30 +43,30 @@ class ByecensorMcpTest {
             .put("inputSchema", JSONObject().put("type", "object")))
             .put(JSONObject().put("name", "journal_read").put("description", "read")
                 .put("inputSchema", JSONObject().put("type", "object")))
-        val schema = ByecensorMcp.schema("2026-12-25.2", raw)!!
+        val schema = McpTools.schema("2026-12-25.2", raw)!!
         assertEquals("byecensor", schema.getString("name"))
         assertEquals("2026-12-25.2", schema.getString("version"))
         val methods = schema.getJSONArray("methods")
         assertEquals(1, methods.length())
         assertEquals("journal_read", methods.getJSONObject(0).getString("method"))
-        assertNull(ByecensorMcp.schema(null, raw))
+        assertNull(McpTools.schema(null, raw))
     }
 
     @Test
     fun `handles only known tools and never reserved methods`() {
         val list = tools()
-        assertTrue(ByecensorMcp.handles("journal_read", list))
-        assertFalse(ByecensorMcp.handles("list", JSONArray().put(JSONObject().put("name", "list"))))
-        assertFalse(ByecensorMcp.handles("exec", list))
-        assertEquals(setOf("journal_read", "status"), ByecensorMcp.names(list))
+        assertTrue(McpTools.handles("journal_read", list))
+        assertFalse(McpTools.handles("list", JSONArray().put(JSONObject().put("name", "list"))))
+        assertFalse(McpTools.handles("exec", list))
+        assertEquals(setOf("journal_read", "status"), McpTools.names(list))
     }
 
     @Test
     fun `initialize params mention protocol and client`() {
-        val params = ByecensorMcp.initializeParams("0.10.120")
+        val params = McpTools.initializeParams("0.10.120")
         assertEquals("2024-11-05", params.getString("protocolVersion"))
         assertEquals("dshnc", params.getJSONObject("clientInfo").getString("name"))
         assertEquals("0.10.120", params.getJSONObject("clientInfo").getString("version"))
-        assertTrue(ByecensorMcp.isToolsChanged("data: {\"method\":\"notifications/tools/list_changed\"}"))
+        assertTrue(McpTools.isToolsChanged("data: {\"method\":\"notifications/tools/list_changed\"}"))
     }
 }

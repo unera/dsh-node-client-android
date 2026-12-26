@@ -25,7 +25,7 @@ import org.json.JSONObject
 import ru.uvw.dshnc.CrashLog
 import ru.uvw.dshnc.R
 import ru.uvw.dshnc.api.ApiException
-import ru.uvw.dshnc.api.ByecensorApi
+import ru.uvw.dshnc.api.McpBridge
 import ru.uvw.dshnc.api.FilesApi
 import ru.uvw.dshnc.api.NodeApi
 import ru.uvw.dshnc.api.DeviceApi
@@ -66,13 +66,13 @@ class NodeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loop: Job? = null
     @Volatile private var channelRef: Socket? = null
-    private val byecensor by lazy { ByecensorApi(this) }
+    private val mcp by lazy { McpBridge(this) }
     @Volatile private var reannounceRequested = false
 
     /** Ask the loop to re-announce without losing a reset that arrives mid-announce. */
     private fun requestReannounce(reason: String) {
         reannounceRequested = true
-        log("byecensor: $reason — переобъявление")
+        log("mcp: $reason — переобъявление")
         // Only the loop owns channelRef; closing the current socket wakes waitForWork and lets
         // the next iteration announce with the refreshed tools. Never null the reference here:
         // the loop may have just assigned a fresh channel concurrently.
@@ -82,16 +82,16 @@ class NodeService : Service() {
         runCatching { closedSignal.trySend(Unit) }
     }
 
-    /** byecensor's local MCP server announces itself after starting or being configured. */
-    private val mcpReady = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            scope.launch {
-                val changed = byecensor.refresh()
-                byecensor.watchEvents { updated ->
-                    if (updated) scope.launch { requestReannounce("tools/list изменился") }
-                }
-                if (changed) requestReannounce("контракт обновлён")
+    /** Local MCP servers announce themselves after starting or being configured. */
+    private val mcpReceivers = ArrayList<BroadcastReceiver>()
+
+    private fun handleMcpReady() {
+        scope.launch {
+            val changed = mcp.refresh()
+            mcp.watchEvents { updated ->
+                if (updated) scope.launch { requestReannounce("tools/list изменился") }
             }
+            if (changed) requestReannounce("контракт обновлён")
         }
     }
     /**
@@ -172,14 +172,16 @@ class NodeService : Service() {
             acquire()
         }
         log("service onCreate: sdk=${Build.VERSION.SDK_INT}, network=${NodeLog.network(this)}, starts=${TokenStore(this).starts}")
-        runCatching {
-            registerReceiver(
-                mcpReady,
-                IntentFilter(ByecensorApi.ACTION_READY),
-                ByecensorApi.PERMISSION_READY,
-                null,
-                Context.RECEIVER_EXPORTED,
-            )
+        for (connection in mcp.connections) {
+            val action = connection.readyAction ?: continue
+            val permission = connection.readyPermission ?: continue
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) = handleMcpReady()
+            }
+            runCatching {
+                registerReceiver(receiver, IntentFilter(action), permission, null, Context.RECEIVER_EXPORTED)
+                mcpReceivers += receiver
+            }
         }
     }
 
@@ -277,7 +279,7 @@ class NodeService : Service() {
      */
     private fun announceRules (): JSONArray = SessionApi.rules()
 
-    /** The whole API list the node declares, including byecensor's cached MCP tools. */
+    /** The whole API list the node declares, including cached MCP tools of connections. */
     private fun buildApis (): JSONArray {
         val apis = JSONArray()
             .put(FilesApi.schema(NodeApi.VERSION))
@@ -287,7 +289,7 @@ class NodeService : Service() {
             .put(DeviceApi(this).schema())
             .put(voice.schema())
             .put(ShellApi(TokenStore(this).roots).schema())
-        byecensor.schema()?.let { apis.put(it) }
+        for (schema in mcp.schemas()) apis.put(schema)
         return apis
     }
 
@@ -331,8 +333,8 @@ class NodeService : Service() {
                 // every announce is a new connection generation: the counter grows, otherwise
                 // the server takes this instance for the one it has just dropped
                 clientEpoch = TokenStore(this).nextClientEpoch()
-                byecensor.ensureConfigured()
-                byecensor.refresh()
+                mcp.ensureConfigured()
+                mcp.refresh()
                 val apis = buildApis()
                 // `epoch: null` is not a gap but a statement: "everything you issued to me is
                 // dead". That is what closes the commands of the previous life on the server,
@@ -356,7 +358,7 @@ class NodeService : Service() {
                 answer.optInt("node", 0).takeIf { it > 0 }?.let { TokenStore(this).nodeId = it }
                 log("announce ok за ${System.currentTimeMillis() - announceAt}мс, epoch=$epoch")
                 if (reannounceRequested) continue
-                byecensor.watchEvents { changed ->
+                mcp.watchEvents { changed ->
                     if (changed) scope.launch { requestReannounce("tools/list изменился") }
                 }
                 runCatching { TokenStore(this@NodeService).connected = true }
@@ -835,11 +837,14 @@ class NodeService : Service() {
                 runCatching { ru.uvw.dshnc.store.TokenStore(this).addEvent("control", "$method seq=$seq") }
             }
             val needed = ru.uvw.dshnc.logic.Grants.needed(method)
-                ?: if (byecensor.handles(method)) ru.uvw.dshnc.logic.Grants.Grant.BYECENSOR else null
-            val refused = needed?.let { grant ->
-                if (ru.uvw.dshnc.store.TokenStore(this).grant(grant.key)) null
-                else ru.uvw.dshnc.logic.Grants.refusal(grant)
-            }
+            val connection = mcp.owner(method)
+            val grantKey = needed?.key ?: connection?.grantKey
+            val grantTitle = needed?.title ?: connection?.title
+            val refused = if (grantKey != null && grantTitle != null &&
+                !ru.uvw.dshnc.store.TokenStore(this).grant(grantKey)
+            ) {
+                "выключено в настройках узла: «$grantTitle» — включите на экране «Разрешения» в приложении"
+            } else null
             val outcome = when {
                 refused != null -> JSONObject().put("status", "error").put("code", "grant_denied").put("message", refused)
                 // the dialog answers for a cancel that has its number; anything else is the
@@ -865,7 +870,7 @@ class NodeService : Service() {
                 method == "copyFromDevice" -> transfer.upload(seq, args, commandSeconds)
                 method == "pipeFromDevice" -> pipe.from(seq, PipeApi.raw(args), commandSeconds).toJson()
                 method == "pipeToDevice" -> pipe.to(seq, PipeApi.raw(args), commandSeconds).toJson()
-                byecensor.handles(method) -> byecensor.call(method, args)
+                connection != null -> mcp.call(method, args)
                 else -> files.handle(method, args)
             }
             // a dialog is answered by the person, not by this loop: the answer arrives from
@@ -1058,8 +1063,9 @@ class NodeService : Service() {
     override fun onDestroy() {
         // a service that goes away must not leave the speaker busy
         runCatching { voice.shutdown() }
-        runCatching { byecensor.stopEvents() }
-        runCatching { unregisterReceiver(mcpReady) }
+        runCatching { mcp.stopEvents() }
+        for (receiver in mcpReceivers) runCatching { unregisterReceiver(receiver) }
+        mcpReceivers.clear()
         alive = false
         log("service onDestroy: channelOpen=$channelOpen, client_epoch=$clientEpoch")
         instance = null

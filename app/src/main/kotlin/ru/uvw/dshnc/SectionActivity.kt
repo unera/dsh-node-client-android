@@ -473,7 +473,17 @@ class SectionActivity : AppCompatActivity() {
         push(Ui.divider(this))
 
         for (grant in ru.uvw.dshnc.logic.Grants.Grant.entries) {
-            push(grantRow(grant))
+            push(grantRow(grant.key, grant.title, grantHint(grant)))
+            push(Ui.divider(this))
+        }
+        val knownGrants = ru.uvw.dshnc.logic.Grants.Grant.entries.map { it.key }.toSet()
+        for (connection in ru.uvw.dshnc.logic.McpConnections.load(this)) {
+            if (connection.grantKey in knownGrants) continue
+            push(grantRow(
+                connection.grantKey,
+                connection.title,
+                "Выключено — управление «${connection.name}» (${connection.title}) отвечает отказом",
+            ))
             push(Ui.divider(this))
         }
 
@@ -556,9 +566,9 @@ class SectionActivity : AppCompatActivity() {
      * position but repainted everything, and a screen that flashes on every tap reads as a
      * fault rather than as an answer.
      */
-    private fun grantRow (grant: ru.uvw.dshnc.logic.Grants.Grant): LinearLayout {
+    private fun grantRow (grantKey: String, grantTitle: String, grantHint: String): LinearLayout {
         val density = resources.displayMetrics.density
-        var allowed = store.grant(grant.key)
+        var allowed = store.grant(grantKey)
         val state = TextView(this).apply {
             text = stateWord(allowed)
             textSize = 15f
@@ -574,13 +584,13 @@ class SectionActivity : AppCompatActivity() {
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(TextView(this@SectionActivity).apply {
-                text = grant.title
+                text = grantTitle
                 textSize = 18f
                 setTextColor(android.graphics.Color.WHITE)
             })
             addView(state)
             addView(TextView(this@SectionActivity).apply {
-                text = grantHint(grant)
+                text = grantHint
                 textSize = 13f
                 setTextColor(android.graphics.Color.parseColor("#8b8b8b"))
                 setPadding(0, (6 * density).toInt(), 0, 0)
@@ -595,7 +605,7 @@ class SectionActivity : AppCompatActivity() {
             addView(box)
             setOnClickListener {
                 allowed = !allowed
-                store.setGrant(grant.key, allowed)
+                store.setGrant(grantKey, allowed)
                 box.isChecked = allowed
                 state.text = stateWord(allowed)
                 state.setTextColor(Ui.stateColor(allowed))
@@ -619,7 +629,6 @@ class SectionActivity : AppCompatActivity() {
         ru.uvw.dshnc.logic.Grants.Grant.VOICE -> "Выключено — голосовой чат и синтез не работают"
         ru.uvw.dshnc.logic.Grants.Grant.CAMERA -> "Выключено — снимок и список фотографий отвечают отказом"
         ru.uvw.dshnc.logic.Grants.Grant.NOTIFY -> "Выключено — уведомления и вопросы на телефоне не показываются"
-        ru.uvw.dshnc.logic.Grants.Grant.BYECENSOR -> "Выключено — управление byecensor (журнал, настройки, статус) отвечает отказом"
     }
 
     /** One permission line: a title, a state, and a sentence about what happens without it. */
