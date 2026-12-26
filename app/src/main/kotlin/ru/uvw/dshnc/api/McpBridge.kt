@@ -35,6 +35,8 @@ class McpBridge(private val context: Context) {
     companion object {
         const val CALLBACK_PACKAGE = "ru.uvw.dshnc"
         const val UNAVAILABLE = McpTools.UNAVAILABLE
+        /** Bumped when the stored shape changes; older state is regenerated via the provider. */
+        const val STATE_VERSION = 2
     }
 
     private class RpcFailure(message: String, val unavailable: Boolean = false) : Exception(message)
@@ -73,33 +75,23 @@ class McpBridge(private val context: Context) {
         }
 
         private fun loadState() {
-            val raw = store.mcpState(target.name)
-            if (raw != null) {
-                runCatching {
-                    val o = JSONObject(raw)
-                    port = o.optInt("port", 0)
-                    token = o.optString("token").orEmpty()
-                    confirmed = o.optBoolean("confirmed", false)
-                    sentAt = o.optLong("sentAt", 0L)
-                    contract = o.optString("contract").takeIf { it.isNotBlank() }
-                    tools = o.optString("tools").takeIf { it.isNotBlank() }?.let { JSONArray(it) }
-                }
-                return
-            }
-            // migration from the single-server byecensor fields
-            if (target.name == "byecensor" && store.mcpPort > 0 && !store.mcpToken.isNullOrBlank()) {
-                port = store.mcpPort
-                token = store.mcpToken.orEmpty()
-                confirmed = store.mcpConfirmed
-                sentAt = store.mcpSentAt
-                contract = store.mcpContract
-                tools = store.mcpTools?.let { runCatching { JSONArray(it) }.getOrNull() }
-                saveState()
-            }
+            val raw = store.mcpState(target.name) ?: return
+            val o = runCatching { JSONObject(raw) }.getOrNull() ?: return
+            // Old versions were configured through an activity intent; state without the
+            // current version marker is regenerated, so the next configure goes through the
+            // binder provider with a fresh port and token.
+            if (o.optInt("v", 0) < STATE_VERSION) return
+            port = o.optInt("port", 0)
+            token = o.optString("token").orEmpty()
+            confirmed = o.optBoolean("confirmed", false)
+            sentAt = o.optLong("sentAt", 0L)
+            contract = o.optString("contract").takeIf { it.isNotBlank() }
+            tools = o.optString("tools").takeIf { it.isNotBlank() }?.let { runCatching { JSONArray(it) }.getOrNull() }
         }
 
         private fun saveState() {
             val o = JSONObject()
+                .put("v", STATE_VERSION)
                 .put("port", port)
                 .put("token", token)
                 .put("confirmed", confirmed)
@@ -148,16 +140,24 @@ class McpBridge(private val context: Context) {
         private fun sendConfig() {
             if (!configured()) return
             val extras = Bundle().apply {
-                putInt("mcpPort", port)
+                putString("mcpPort", port.toString())
                 putString("mcpToken", token)
                 putString("callbackPackage", CALLBACK_PACKAGE)
             }
-            runCatching {
+            val answer = runCatching {
                 context.contentResolver.call(
                     Uri.parse("content://${target.authority}"),
                     target.configureMethod,
                     null,
                     extras,
+                )
+            }.onFailure {
+                ru.uvw.dshnc.store.NodeLog.write(context, "mcp ${target.name}: configure ${it.javaClass.simpleName}: ${it.message}")
+            }.getOrNull()
+            if (answer != null) {
+                ru.uvw.dshnc.store.NodeLog.write(
+                    context,
+                    "mcp ${target.name}: configure ok=${answer.getBoolean("ok")} ${answer.getString("result").orEmpty()}",
                 )
             }
         }

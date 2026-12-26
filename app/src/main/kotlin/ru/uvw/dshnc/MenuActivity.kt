@@ -38,6 +38,30 @@ class MenuActivity : AppCompatActivity() {
         root.addView(Ui.item(this, "Автоматическое обновление программы", updateSubtitle()) {
             open("update")
         })
+        root.addView(Ui.divider(this))
+
+        // The last row is the way out: stop the node service and close every screen. Without it
+        // the only door was the system app screen with "force stop", which also kills alarms.
+        val density = resources.displayMetrics.density
+        val exit = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, (18 * density).toInt(), 0, (18 * density).toInt())
+            isClickable = true
+            addView(android.widget.TextView(this@MenuActivity).apply {
+                text = "Остановить и выйти"
+                textSize = 18f
+                setTextColor(android.graphics.Color.parseColor("#e0574f"))
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            })
+            addView(android.widget.TextView(this@MenuActivity).apply {
+                text = "служба остановится, узел отключится, приложение закроется"
+                textSize = 13f
+                setTextColor(android.graphics.Color.parseColor("#8b8b8b"))
+                setPadding(0, (4 * density).toInt(), 0, 0)
+            })
+            setOnClickListener { stopAndExit() }
+        }
+        root.addView(exit)
 
         // Прокрутка обязательна: пунктов уже больше, чем помещается на экран, и без неё нижние
         // просто недостижимы — не «неудобно», а именно недоступны.
@@ -60,5 +84,15 @@ class MenuActivity : AppCompatActivity() {
 
     private fun open (key: String) {
         startActivity(Intent(this, SectionActivity::class.java).putExtra("section", key))
+    }
+
+    /** Stop the node and close the app: the node stays off until turned on again. */
+    private fun stopAndExit () {
+        val store = ru.uvw.dshnc.store.TokenStore(this)
+        store.enabled = false
+        store.addEvent("меню", "остановить и выйти")
+        ru.uvw.dshnc.service.NodeService.stop(this)
+        ru.uvw.dshnc.service.Shade.showOff(this)
+        finishAffinity()
     }
 }
