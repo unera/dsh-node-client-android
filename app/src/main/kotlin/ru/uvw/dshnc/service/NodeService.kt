@@ -218,10 +218,6 @@ class NodeService : Service() {
             log("start-повтор: канал уже держится, channelOpen=$channelOpen")
             return START_STICKY
         }
-        Heartbeat.schedule(this)
-        // the node is starting: the "off" row with its "Включить" has done its job, no matter
-        // who started the service — the shade button, the toggle in the app, or the alarm
-        Shade.dismissOff(this)
         // every service start is a trace: it shows that the process was killed
         store.starts = store.starts + 1
         // turned off by the person, or displaced by a newer instance of the same node: no
@@ -242,6 +238,10 @@ class NodeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        Heartbeat.schedule(this)
+        // the node is starting: the "off" row with its "Включить" has done its job, no matter
+        // who started the service — the shade button, the toggle in the app, or the alarm
+        Shade.dismissOff(this)
         if (startedAt == 0L) startedAt = android.os.SystemClock.elapsedRealtime()
         val previous = loop
         loop = scope.launch {

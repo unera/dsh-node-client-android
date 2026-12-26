@@ -16,6 +16,7 @@ class StopReceiver : BroadcastReceiver() {
         val store = TokenStore(context)
         store.enabled = false
         store.addEvent("шторка", "выключено")
+        Heartbeat.cancel(context)
         NodeService.stop(context)
         // the service's own row goes away with the service; in its place stands the "off" row,
         // which is the way back on without opening the app

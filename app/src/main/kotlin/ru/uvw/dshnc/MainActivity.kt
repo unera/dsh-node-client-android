@@ -178,7 +178,7 @@ class MainActivity : AppCompatActivity() {
         ) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-        Heartbeat.schedule(this)
+        if (store.enabled) Heartbeat.schedule(this)
         // the service comes up by the same rule as everywhere else: a token to knock with, or a
         // uuid to ask for one. Without either there is nothing to start, and the screen shows
         // the scanner instead of pretending to connect.
@@ -199,6 +199,7 @@ class MainActivity : AppCompatActivity() {
             // ask for one; with neither there is only the scanner, and render() shows it
             watchdog(store)
         } else {
+            Heartbeat.cancel(this)
             NodeService.stop(this)
         }
         render()

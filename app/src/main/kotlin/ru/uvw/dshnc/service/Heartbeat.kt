@@ -36,13 +36,31 @@ class Heartbeat : BroadcastReceiver() {
             canEnroll = store.base != null && store.deviceId != null,
         )
         NodeLog.write(context, "heartbeat сработал: allowed=$allowed, сеть ${NodeLog.network(context)}")
-        if (allowed) NodeService.start(context)
+        if (!allowed) return
+        NodeService.start(context)
         runCatching { schedule(context) }
             .onFailure { NodeLog.write(context, "heartbeat не переназначился: ${it.javaClass.simpleName}: ${it.message}") }
     }
 
     companion object {
         private const val INTERVAL_MS = 10 * 60 * 1000L
+
+        /** Drop the alarm when the person turns the node off: no reason to wake up at all. */
+        fun cancel(context: Context) {
+            runCatching {
+                val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val intent = Intent(context, Heartbeat::class.java)
+                val pending = PendingIntent.getBroadcast(
+                    context,
+                    0,
+                    intent,
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+                ) ?: return
+                manager.cancel(pending)
+                pending.cancel()
+                NodeLog.write(context, "heartbeat отменён")
+            }
+        }
 
         fun schedule(context: Context) {
             val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager

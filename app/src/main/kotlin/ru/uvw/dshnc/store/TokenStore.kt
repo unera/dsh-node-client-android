@@ -17,6 +17,18 @@ class TokenStore(private val context: Context) {
     private val file = File(context.filesDir, "state.json")
     private val prefs = context.getSharedPreferences("dshnc-state", Context.MODE_PRIVATE)
 
+    private val LEGACY_MCP_KEYS = listOf(
+        "mcpPort", "mcpToken", "mcpConfirmed", "mcpSentAt", "mcpContract", "mcpTools",
+    )
+
+    init {
+        // The single-connection MCP fields from before mcp.json are dead; drop them so an old
+        // bearer token does not linger in the settings and the state file forever.
+        for (key in LEGACY_MCP_KEYS) {
+            if (read(key) != null) write(key, null)
+        }
+    }
+
     /** The last write error: shown on the screen so that we do not have to guess. */
     var lastError: String? = null
         private set
@@ -418,36 +430,6 @@ class TokenStore(private val context: Context) {
     /** Per-connection MCP bridge state (port, token, cached tools), keyed by connection name. */
     fun mcpState (name: String): String? = read("mcp-state:$name")
     fun setMcpState (name: String, value: String?) = write("mcp-state:$name", value)
-
-    /** Local MCP port of byecensor; 0 means not configured yet. */
-    var mcpPort: Int
-        get() = read("mcpPort")?.toIntOrNull() ?: 0
-        set(value) = write("mcpPort", if (value > 0) value.toString() else null)
-
-    /** Shared Bearer token for byecensor's local MCP server. */
-    var mcpToken: String?
-        get() = read("mcpToken")
-        set(value) = write("mcpToken", value?.trim()?.takeIf { it.isNotBlank() })
-
-    /** True after the first successful MCP initialize/tools/list. */
-    var mcpConfirmed: Boolean
-        get() = read("mcpConfirmed") == "1"
-        set(value) = write("mcpConfirmed", if (value) "1" else null)
-
-    /** When the port/token were last offered to byecensor through ConfigActivity. */
-    var mcpSentAt: Long
-        get() = read("mcpSentAt")?.toLongOrNull() ?: 0L
-        set(value) = write("mcpSentAt", value.toString())
-
-    /** Contract version last seen from byecensor (serverInfo.contract). */
-    var mcpContract: String?
-        get() = read("mcpContract")
-        set(value) = write("mcpContract", value?.takeIf { it.isNotBlank() })
-
-    /** Last successfully discovered MCP tools/list, kept while byecensor is unavailable. */
-    var mcpTools: String?
-        get() = read("mcpTools")
-        set(value) = write("mcpTools", value)
 
     fun clear() {
         // the address and the device identity stay: "forget the connection" is about

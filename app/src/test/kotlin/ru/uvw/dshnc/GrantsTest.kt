@@ -90,13 +90,6 @@ class GrantsTest {
     }
 
     @Test
-    fun `a refusal names the switch and where it lives`() {
-        val text = Grants.refusal(Grants.Grant.SHELL)
-        assertTrue(text.contains("Команды оболочки"))
-        assertTrue(text.contains("Разрешения"))
-    }
-
-    @Test
     fun `files and debug are separate`() {
         assertEquals(Grants.Grant.FILES, Grants.needed("read"))
         assertEquals(Grants.Grant.FILES, Grants.needed("roots"))

@@ -91,6 +91,7 @@ class MenuActivity : AppCompatActivity() {
         val store = ru.uvw.dshnc.store.TokenStore(this)
         store.enabled = false
         store.addEvent("меню", "остановить и выйти")
+        ru.uvw.dshnc.service.Heartbeat.cancel(this)
         ru.uvw.dshnc.service.NodeService.stop(this)
         ru.uvw.dshnc.service.Shade.showOff(this)
         finishAffinity()

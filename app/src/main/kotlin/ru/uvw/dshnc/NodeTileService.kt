@@ -5,6 +5,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import ru.uvw.dshnc.logic.ServerName
+import ru.uvw.dshnc.service.Heartbeat
 import ru.uvw.dshnc.service.NodeService
 import ru.uvw.dshnc.service.Shade
 import ru.uvw.dshnc.store.TokenStore
@@ -28,6 +29,7 @@ class NodeTileService : TileService() {
         if (store.enabled && NodeService.alive) {
             store.enabled = false
             store.addEvent("шторка", "выключено")
+            Heartbeat.cancel(this)
             NodeService.stop(this)
             Shade.showOff(this)
         } else {

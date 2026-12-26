@@ -72,8 +72,4 @@ object Grants {
         val grant = needed(method) ?: return true
         return allowed(grant)
     }
-
-    /** The sentence a refused call answers with: the person has to know where the switch is. */
-    fun refusal (grant: Grant): String =
-        "выключено в настройках узла: «${grant.title}» — включите на экране «Разрешения» в приложении"
 }
